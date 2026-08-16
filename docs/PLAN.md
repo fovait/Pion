@@ -1,100 +1,563 @@
-# pion 实施计划（PLAN）
+# pion 分阶段实施与学习计划（PLAN）
 
-本文档回答「怎么做、按什么顺序」：阶段划分、交付物、涉及知识点、验收。
-配套文档：`docs/SPEC.md`（做什么）。
+本文档回答「怎么做、按什么顺序」。它把
+[`docs/SPEC.md`](SPEC.md) 的行为契约拆成 M0–M7 八个里程碑，并为每个里程碑规定概念、
+架构位置、交付物、TypeScript/Node.js 知识点、自动验证、手动验收和退出条件。
 
-## 1. 阶段总览
+每个里程碑都必须经历：
 
-| 阶段 | 主题 | 交付物 | 涉及知识点 |
-| --- | --- | --- | --- |
-| 0 | 脚手架 | `package.json` / `tsconfig.json` / `src/index.ts` | ESM、类型、Node 原生跑 TS |
-| 1 | 与模型对话 | `src/chat.ts` | `fetch`、SSE 流、`ReadableStream`、`async/await` |
-| 2 | 工具调用 + Agent Loop | `src/tools.ts`、`src/agent.ts` | 判别联合类型、JSON Schema、循环控制 |
-| 3 | coding 工具集 | `src/tools/*.ts`（7 个工具） | `fs/promises`、`child_process`、`path`、正则 |
-| 4 | 会话持久化 | `src/session.ts`、`src/context.ts` | JSON 序列化、文件读写 |
-| 5 | CLI 打磨 | `src/cli.ts`、错误处理 | `readline`、`process.argv`、错误边界 |
-| 6 | 对照 Pi | 学习笔记 | 阅读大工程、工程规范 |
-
-## 2. 目标目录结构
-
+```text
+讲清概念 → 阅读对应代码 → 实现 → 自动验证 → 手动验收 → 回顾知识点
+                                                      ↓
+                                      暂停，等待用户明确说“继续”
 ```
+
+在用户明确继续前，不开始下一阶段；“代码写完”不等于里程碑完成。每个已验证里程碑才
+允许作为一个独立 Git 提交，未验证的工作保持未完成状态。
+
+## 1. 路线总览
+
+| 里程碑 | 主题 | 目标状态 | 主要规格追踪 |
+| --- | --- | --- | --- |
+| M0 | 项目基线与手册 | 当前脚手架 + 可执行项目契约 | S-01、S-11 |
+| M1 | DeepSeek 流式对话 | 真实 provider 被隔离在 adapter | S-02、S-10、S-15 |
+| M2 | Agent Loop 与统一工具边界 | fake LLM 能串行调用工具并正确拒绝 | S-03、S-05、S-06、S-12–S-15 |
+| M3 | 七个 coding 工具 | trusted local repository 的工具闭环 | S-04–S-06、S-09、S-12、S-16 |
+| M4 | 线性 JSONL session | 能安全保存/恢复 finalized messages | S-07、S-12、S-13 |
+| M5 | CLI / REPL | one-shot 与交互模式可用 | S-08、S-13、S-14 |
+| M6 | V1 加固与验收 | 默认测试稳定，V1 场景全部通过 | S-01–S-16 |
+| M7 | 对照 Pi 与 VNext 设计 | 能解释取舍，形成后续决策 | S-01、S-11 |
+
+依赖关系：
+
+```text
+M0
+ ↓
+M1 ──→ M2 ──→ M3 ──→ M4 ──→ M5 ──→ M6
+                                      ↓
+                                     M7
+```
+
+M4 需要 M2 的消息/事件语义和 M3 的工具结果形状；M5 需要 M2–M4 的边界；M6 是完整
+V1 的加固而不是另一个功能堆积阶段。任何阶段发现规格需要改变时，先更新 SPEC 的追踪
+矩阵和本计划，再继续编码。
+
+## 2. 目标目录演进
+
+当前只保证已有脚手架文件；下面是随里程碑逐步形成的目标结构，不代表今天所有文件都
+已经存在：
+
+```text
 pion/
+├── README.md
+├── AGENTS.md
 ├── package.json
 ├── tsconfig.json
-├── AGENTS.md
+├── .gitignore
 ├── docs/
 │   ├── SPEC.md
+│   ├── ARCHITECTURE.md
 │   └── PLAN.md
-└── src/
-    ├── index.ts        # 入口（当前为脚手架 hello world，后续演进）
-    ├── chat.ts         # 阶段 1：LLM client（DeepSeek 流式对话）
-    ├── agent.ts        # 阶段 2：agent loop
-    ├── tools.ts        # 阶段 2：工具类型 + 注册表
-    ├── tools/          # 阶段 3：具体工具实现
-    │   ├── read-file.ts
-    │   ├── write-file.ts
-    │   ├── edit-file.ts
-    │   ├── list-directory.ts
-    │   ├── grep.ts
-    │   ├── run-command.ts
-    │   └── web-fetch.ts
-    ├── context.ts      # 阶段 4：消息历史管理
-    ├── session.ts      # 阶段 4：会话持久化
-    └── cli.ts          # 阶段 5：REPL / CLI 界面
+├── src/
+│   ├── index.ts                 # M0/M5 入口
+│   ├── llm/
+│   │   ├── types.ts             # M1：内部 port / stream 事件
+│   │   ├── deepseek.ts           # M1：provider adapter
+│   │   └── sse.ts                # M1：SSE/delta parser
+│   ├── agent/
+│   │   ├── messages.ts           # M2：AgentMessage
+│   │   ├── loop.ts               # M2：Agent Loop
+│   │   └── events.ts             # M2：RunEvent
+│   ├── tools/
+│   │   ├── registry.ts           # M2：定义、校验、确认门
+│   │   ├── read-file.ts          # M2/M3
+│   │   ├── write-file.ts         # M3
+│   │   ├── edit-file.ts          # M3
+│   │   ├── list-directory.ts     # M3
+│   │   ├── grep.ts               # M3
+│   │   ├── run-command.ts        # M3
+│   │   └── web-fetch.ts          # M3
+│   ├── session/
+│   │   ├── types.ts              # M4
+│   │   └── store.ts              # M4
+│   └── cli/
+│       ├── args.ts               # M5
+│       ├── repl.ts               # M5
+│       └── output.ts             # M5
+└── test/
+    ├── unit/                     # M1–M6
+    ├── integration/              # M2–M6
+    └── fixtures/                 # M2–M6
 ```
 
-## 3. 各阶段详细计划
+实际实现可根据代码规模合并文件；目录名不是公共 API。每次新增模块都要说明它解决的
+真实复杂度，避免为学习项目提前搭建空抽象。
 
-### 阶段 0：脚手架（已完成）
+## 3. M0：项目基线与手册
 
-- 目标：建立能运行、能类型检查的 Node + TS 项目骨架。
-- 交付物：`package.json`、`tsconfig.json`、`.gitignore`、`src/index.ts`、`AGENTS.md`。
-- 验收：`npm run start` 和 `npm run check` 均通过。
+### 概念
 
-### 阶段 1：与模型对话（流式输出）
+建立项目契约：什么是 coding agent、什么是 Agent Loop、哪些能力属于 V1，为什么把
+provider、loop、工具、session 和 CLI 分开。复习 Node 原生运行 TypeScript、ESM、
+`import.meta.url`、`fs/promises`、`process.env` 以及 Git 工作区的基本模型。
 
-- 目标：用 Node 内置 `fetch` 调 DeepSeek，实现「输入 prompt → 流式打印回复」。
-- 交付物：`src/chat.ts`。
-- 知识点：`fetch`、HTTP 请求体、SSE 流式响应、`ReadableStream` + 异步迭代、消息结构（`role` / `content`）、环境变量读取。
-- 验收：运行脚本能流式输出 DeepSeek 的回复。
+### 架构位置
 
-### 阶段 2：工具调用 + Agent Loop
+M0 不实现 agent runtime；它固定后续所有模块要遵守的边界、确认策略、session 位置、
+威胁模型和测试策略。它是从脚手架到真实功能之间的契约层。
 
-- 目标：模型能「声明」要调用工具，程序执行工具并把结果喂回，形成循环。
-- 交付物：`src/tools.ts`（工具类型 + 注册表 + 一个示例工具）、`src/agent.ts`（while 循环）。
-- 知识点：判别联合类型、JSON Schema、参数校验、`async/await` 循环控制、中止信号。
-- 验收：给一个示例工具（如 `read_file`），模型能正确调用并完成多轮交互。
+### 交付物
 
-### 阶段 3：coding 工具集
+- `README.md`：项目定位、研究基线、当前真实状态、运行方法和文档导航；
+- `docs/SPEC.md`：V1 行为、边界、工具/loop/session/CLI/测试契约及追踪矩阵；
+- `docs/ARCHITECTURE.md`：模块职责、消息/事件/确认/生命周期边界；
+- `docs/PLAN.md`：本阶段计划；
+- `AGENTS.md`：教学、安全、Git、质量和文档同步规则；
+- 保留现有 `package.json`、`tsconfig.json`、`.gitignore` 和脚手架代码，不在本阶段引入
+  运行时依赖或改写 `src/**`。
 
-- 目标：实现 7 个真实工具。
-- 交付物：`src/tools/read-file.ts`、`write-file.ts`、`edit-file.ts`、`list-directory.ts`、`grep.ts`、`run-command.ts`、`web-fetch.ts`。
-- 知识点：`fs/promises`、`child_process`、`path`、正则、路径安全、超时控制。
-- 验收：每个工具能独立运行；集成进 agent 后能完成真实任务。
+### TypeScript / Node.js 知识点
 
-### 阶段 4：会话持久化
+类型只在编译期存在的 erasable syntax、ESM 本地导入、顶层 `await`、Node 内置模块、
+环境变量的最小暴露面，以及 Git 的 status/diff/stage/commit 检查点。
 
-- 目标：保存 / 恢复对话历史。
-- 交付物：`src/session.ts`、`src/context.ts`。
-- 知识点：JSON 序列化、`fs` 写文件、状态恢复。
-- 验收：退出后重启能接着上次对话继续。
+### 自动验证
 
-### 阶段 5：CLI 打磨
+- `npm run check`；
+- `npm run start`；
+- `git status --short`，确认没有意外生成的 session、日志或敏感文件；
+- `git log -1 --oneline` 应显示项目基线提交 `0c71106 chore: establish project baseline`；
+  本手册验收后形成第二个独立提交，第二个 hash 不预先写入文档；
+- 文档内部链接、七个工具名称、M0–M7 和 SPEC 追踪 ID 的人工/脚本化搜索检查。
 
-- 目标：交互式 REPL + 统一错误处理。
-- 交付物：`src/cli.ts`（`readline`）、错误处理。
-- 知识点：`readline`、`process.argv`、stdin/stdout、错误边界。
-- 验收：能交互使用；中断（Ctrl+C）等处理合理。
+### 手动验收
 
-### 阶段 6：对照 Pi
+- 能说明当前 `src/index.ts` 只有脚手架行为，不能把 V1 写成已实现；
+- 能从 README 导航到 SPEC、ARCHITECTURE、PLAN；
+- 能解释「读工具自动、其余每次 y/N、默认拒绝」和「不是沙箱」；
+- 能确认 `.pion/sessions/` 的项目内位置及 Git 排除策略。
 
-- 目标：读懂 Pi 的 `packages/agent/src/agent-loop.ts`，找差异，尝试贡献。
-- 交付物：学习笔记（`docs/` 下）。
-- 验收：能解释 Pi 的关键设计，提出一个改进点。
+### 退出条件
 
-## 4. 依赖关系
+脚手架命令通过、四份主文档职责不冲突、规格追踪矩阵完整、用户理解并明确同意进入
+M1。退出前暂停，等待用户明确继续。
 
-- 阶段 1、2 有强依赖：先会「调模型」，再会「循环调工具」。
-- 阶段 3 依赖阶段 2 的工具框架。
-- 阶段 4、5 相对独立，可在阶段 3 后并行。
-- 每个阶段结束都是「可运行、可验证」的检查点。
+## 4. M1：DeepSeek 流式对话
+
+### 开始条件：DeepSeek 官方文档 preflight（强制）
+
+在 M1 的任何 DeepSeek 生产实现或 live smoke 之前，必须先核对官方文档，不得凭旧记忆
+或仅凭“OpenAI-compatible”假设协议细节。至少核对：
+
+- base URL 和 Chat Completions endpoint；
+- 当前可用模型名（模型名只能进入集中配置，不能永久固化为架构常量）；
+- Chat Completions 的 streaming/SSE 响应格式、结束标记和 delta 字段；
+- tool calls/function calling 的请求与响应字段、参数增量和 tool-call id。
+
+必须在 M1 实现记录中填写以下 preflight 记录，未填写日期和结论不得开始编码：
+
+```text
+核对日期：YYYY-MM-DD（填写实际核对日）
+核对结论：base URL/endpoint、模型、streaming/SSE、tool calls 字段的当前结论
+官方链接：
+- https://api-docs.deepseek.com/api/create-chat-completion/
+- https://api-docs.deepseek.com/api/list-models/
+- https://api-docs.deepseek.com/guides/tool_calls/
+```
+
+### 概念
+
+从一次 prompt 到一次模型响应，学习 HTTP 请求、OpenAI-compatible message 形状、SSE
+事件、ReadableStream、`TextDecoder`、异步迭代、timeout 和 abort。重点理解：provider
+协议是适配层细节，不能污染通用 AgentMessage。
+
+### 架构位置
+
+实现 LLM Port 和 DeepSeek Adapter，但还不实现完整工具 loop。测试可通过 fake port
+验证上层不依赖真实 provider。
+
+### 交付物
+
+- 内部 `AgentMessage`、`LLMEvent`、`LLMPort` 类型；
+- provider-facing `ToolSpec`（仅 `name`、`description`、`parameters` JSON Schema），以及
+  只接收 readonly `ToolSpec[]` 的 LLM Port；纯文本对话传 `[]`，不跨 port 传执行函数；
+- 已填写日期、结论和上述链接的 DeepSeek 官方文档 preflight 记录；
+- DeepSeek adapter：请求构造、鉴权、HTTP 状态错误、SSE/delta 解析、文本流和 tool-call
+  delta 的基础组装；
+- timeout/abort/body size limit 的可配置边界；
+- node:test 单元测试和可选的 live smoke 脚本/开关；
+- 文档中的 provider 行为若与实际 DeepSeek 协议有差异，先同步 SPEC/ARCHITECTURE。
+- provider endpoint、当前模型名和 wire 字段集中配置；模型名不得散落为架构常量。
+
+### TypeScript / Node.js 知识点
+
+接口和函数类型、判别联合、`unknown` narrowing、`AsyncIterable`、`fetch`、
+`AbortController`、`ReadableStream`、SSE 的行缓冲和 JSON 解析、错误包装。
+
+### 自动验证
+
+- parser 单测覆盖分块边界、空行、结束标记、坏 JSON 和截断流；
+- wire → internal message 转换单测；
+- ToolSpec 序列化/传递单测，断言没有 `execute` 或其他 Registry 执行字段进入 LLM Port；
+- fake response 的 HTTP/timeout/abort/body limit 测试；
+- `node:test` 默认运行不需要 `DEEPSEEK_API_KEY` 或公网；
+- live smoke 只有显式开关和 key 时运行，且不进入默认 `check`。
+
+### 手动验收
+
+- 用本地 fake HTTP server 看见文本逐步输出；
+- 设置 key 后显式运行 live smoke，key 不会出现在 stdout、错误或测试产物中；
+- 解释 provider wire message 与内部 AgentMessage 的差别；
+- 模拟 Ctrl+C/abort 后 fetch 结束且没有挂起的 reader。
+
+### 退出条件
+
+S-02、S-15 的 port/adapter/wire/ToolSpec 分离可由测试证明，默认测试离线通过，live smoke（若执行）
+结果明确；用户能解释 SSE 和 abort 后明确同意进入 M2。退出前暂停。
+
+## 5. M2：Agent Loop、消息和统一工具边界
+
+### 概念
+
+学习 agent 的核心闭环：模型提出行动，程序执行行动，把结果作为新消息反馈，再让模型
+决定下一步。学习判别联合、运行时参数验证、`while` 循环终止、结构化事件、错误作为数据、
+以及 `AbortSignal` 的层层传播。
+
+### 架构位置
+
+连接 M1 的 readonly `ToolSpec[]`、Agent Loop、Registry 和 RunEvent；在本阶段定义
+Registry-owned `ToolDefinition`，先实现一个最小只读工具（如 `read_file`）来验证闭环，
+再为后续七工具预留相同的注册入口。确认门必须在 Registry 统一边界，不能复制到每个
+工具函数。
+
+### 交付物
+
+- `AgentMessage`、`ToolCall`、`ToolResult` 和 `RunEvent` 的内部类型；
+- Agent Loop：无工具完成、多轮工具、串行执行、unknown tool、坏参数、tool error、
+  `maxTurns` 和 abort，并返回内部 `RunResult`/非终态流事件；
+- Tool Registry：`ToolDefinition`、JSON Schema/运行时校验、结果大小限制、统一确认回调；
+- Registry 统一的已知 provider-secret 脱敏边界（至少 `DEEPSEEK_API_KEY`），以及最小
+  `read_file` 的 cwd 规范化、realpath escape 拒绝和 `.env`、`.env.*`、`.pion/sessions/**`、
+  `.git/**` deny 策略；后续工具复用该集中策略；
+- Application Coordinator 的终态边界契约：它唯一负责 application-level
+  `run_completed`/`run_failed`/`run_aborted`，Loop 不直接发终态事件；
+- `read_file` 的最小实现；
+- scripted fake LLM 测试 fixtures。
+
+### TypeScript / Node.js 知识点
+
+判别联合与穷尽检查、`unknown` 与自定义 type guard、泛型回调、异步生成器/迭代器、
+闭包、Promise 生命周期、`AbortSignal`、错误对象到可序列化数据的转换。
+
+### 自动验证
+
+- fake LLM 无工具请求只产生一个 finalized assistant message；
+- fake LLM 多轮 tool call 按顺序执行，消息因果顺序正确；
+- 未知工具/坏 args/tool failure 成为 tool result，不使进程崩溃；
+- `maxTurns` 终止无限脚本；
+- abort 后不启动后续工具；
+- 需确认的 fake 写工具：`y` 执行一次，`n`/空/无效/EOF 产生 finalized denied 且底层
+  函数调用次数为 0；
+- 确认期 abort 不调用底层函数、不产生 denied result、不再请求 fake LLM；
+- 确认期 abort 为当前及该 assistant message 中所有尚未开始的 tool calls 各生成 finalized
+  `status: "aborted"`、`isError` 语义的 ToolResult；已完成结果保留，不生成 denied/tool_denied，
+  不执行第 2/3 个工具，也不再请求 fake LLM；
+- 多工具回归：第 1 工具完成、第 2 个在确认时 abort、第 3 个未启动；断言第 2/3 个无副作用、
+  各有 aborted result，assistant/result 因果关系可恢复；
+- 已知 provider secret 在 ToolResult/message 边界被替换且不进入日志；测试明确 unknown
+  secret 不被声称为已隔离；最小 `read_file` 覆盖 cwd 外路径、symlink realpath escape 和
+  `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` deny patterns；
+- Agent Loop 不发 application-level terminal event，只返回 RunResult/非终态事件；
+- delta 事件不直接写入任何 session（可用内存 spy 验证）。
+
+### 手动验收
+
+- 使用 fake LLM 运行「先读文件，再回答」；
+- 运行一个需要确认的假写操作，观察目标展示、默认拒绝和无副作用；分别演示 `n` 的
+  denied 可继续路径和 Ctrl+C 的 aborted 停止路径；
+- 解释为什么「工具失败」是模型可见数据，而「provider 协议失败」结束当前 run；
+- 手动触发 Ctrl+C，确认 active loop 进入 aborted 状态。
+
+### 退出条件
+
+S-03、S-05、S-06、S-12–S-15 的核心 loop/registry 契约由确定性测试覆盖；确认门不会绕过；
+S-12 的已知 secret 脱敏、unknown secret 的诚实边界、最小 `read_file` cwd/realpath/deny
+策略均已有测试；所有运行事件和 finalized message 语义清楚；用户明确继续后进入 M3。退出前暂停。
+
+## 6. M3：七个 coding 工具与资源限制
+
+### 概念
+
+学习 Node 文件系统、路径、目录遍历、正则、子进程、HTTP 和资源生命周期。实现文件工具
+的 cwd/realpath/deny-pattern 策略、已知 secret 脱敏和 web 重定向策略；理解「工具策略
++ 确认」与「真正安全隔离」的差别，并明确 V1 是 trusted local repository，不是沙箱。
+
+### 架构位置
+
+把具体实现接到 M2 的 Registry，不改变 Agent Loop 的 API。每个工具独立封装 I/O，统一
+返回 bounded ToolResult；write/edit/command/web 只能通过确认门产生副作用或外部动作。
+
+### 交付物
+
+- `read_file`、`write_file`、`edit_file`、`list_directory`、`grep`、`run_command`、
+  `web_fetch` 七个工具；
+- 自动读取/列举/搜索的文件/目录路径解析：相对/绝对目标规范化到启动 cwd，拒绝 cwd 外
+  目标（含 symlink realpath escape）；默认拒绝 `.env`、`.env.*`、`.pion/sessions/**`、
+  `.git/**`，deny patterns 集中配置；
+- edit 的唯一精确匹配和失败不写入；
+- list/grep 的默认忽略项、文件数量/输出限制；
+- command timeout/abort/子进程回收；已知 provider secret（至少 `DEEPSEEK_API_KEY`）不
+  默认传入子进程环境，返回前在 ToolResult 边界脱敏；
+- web redirect：初始 URL 仅 `http`/`https`，最多 5 次，只自动跟随同源；跨源/协议变化
+  停止并返回目标 URL，要求模型发起新的 web_fetch 调用重新确认；
+- 工具级错误和敏感数据边界文档。
+
+### TypeScript / Node.js 知识点
+
+`fs/promises`、`path`、目录异步迭代、Buffer/字节数、正则异常、`child_process` 的
+stdio/exit/kill、`fetch` 的 response body、Promise cleanup、临时目录与本地 HTTP server。
+
+### 自动验证
+
+- 每个工具至少有成功、不存在/无权限/错误输入、限制和 abort 分支测试；
+- 文件工具覆盖 cwd 外路径、symlink realpath escape 和 `.env`、`.env.*`、`.pion/sessions/**`、
+  `.git/**` deny patterns；
+- edit 不匹配或多匹配时文件字节完全不变；
+- command 非零退出、超时和取消都回收子进程；
+- secret 测试断言已知 provider secret 被过滤/脱敏、不会写入日志，并断言未知 secret 不被
+  声称为已隔离；
+- web 本地 server 覆盖同源重定向成功、循环/超过 5 次停止、跨源/协议变化停止且未请求
+  目标、非 2xx、超时和过大响应；
+- 写/编辑/命令/web 的拒绝路径断言底层副作用为零；
+- 默认测试只使用临时目录和本地 HTTP，不调用公网。
+
+### 手动验收
+
+- 在临时项目中让模型列目录、搜索和读取文件，三者无确认；
+- 让模型创建/编辑文件，确认目标和 y/N，分别验证拒绝和批准；
+- 让模型执行 `echo` 和一个超时命令，观察 stdout/stderr/退出码；
+- 让模型抓取本地 HTTP URL，确认 URL 展示、同源重定向和跨源/协议变化重新确认；
+- 观察并说明 cwd/文件 deny 策略不是沙箱，确认后的命令仍可能绕过它并继承用户权限。
+
+### 退出条件
+
+七个工具都接入同一 Registry，S-04–S-06、S-09、S-12、S-16 的测试和手动验收通过，默认限制
+集中可见且没有新生产依赖；用户明确继续后进入 M4。退出前暂停。
+
+## 7. M4：项目内线性 JSONL Session
+
+### 概念
+
+学习状态持久化、JSON 序列化、追加写入、版本化记录、恢复和数据边界。核心原则是：只
+持久化 finalized messages，不把 provider wire、streaming delta 或主动收集的 key/env/header
+当作会话状态；已知 provider secret 在统一边界脱敏，ToolResult 的未知敏感数据仍使 session
+属于本地敏感数据。
+
+### 架构位置
+
+Session Store 由 Coordinator 持有，Agent Loop 不直接打开文件。它消费内部消息，在
+`.pion/sessions/` 中写版本化线性 JSONL，并在恢复时校验版本和顺序。Coordinator 对
+completed/failed/aborted outcome 都先尝试持久化本次所有可持久化 finalized messages（含
+user），再发唯一终态；存储失败只能是 `run_failed(session_error)`，保留原 Loop outcome
+作为诊断；no-session 跳过存储。
+
+### 交付物
+
+- session record 类型和 `version` 字段；
+- 项目内 `.pion/sessions/` 的创建、命名、追加和加载；
+- finalized-only 写入边界、含 user 的因果顺序和 completed/failed/aborted 统一持久化；
+- assistant tool-call 与 finalized ToolResult 一一对应的 session invariant；确认期 abort 生成
+  的 `status: "aborted"`/`isError` 结果也按因果顺序持久化；load 拒绝悬空/重复关联；
+- 已知 provider secret 的 ToolResult/message/session 脱敏，以及不对未知 secret 作隔离承诺；
+- 坏行、未知版本、非法消息、并发/写入失败的错误报告；
+- `--no-session` 所需的无持久化模式接口（CLI 选项在 M5 接通）。
+
+### TypeScript / Node.js 知识点
+
+JSON 序列化/反序列化的 `unknown` 校验、逐行解析、`fs/promises` 追加写入、目录创建、
+原子/部分写入思考、资源关闭、版本迁移的最小策略。
+
+### 自动验证
+
+- 临时目录创建并恢复线性历史；
+- 文件每行是合法 JSON，版本和消息顺序可验证；
+- streaming delta、临时确认和未完成 assistant 不写入；
+- session 不主动记录 key、完整 env、认证 header 或 provider request，已知 secret 被过滤/脱敏，
+  但测试明确 ToolResult 可能含未知敏感数据；
+- assistant tool-call 每个 call 恰有一个 finalized ToolResult；悬空/重复关联返回 `session_error`，
+  不静默发送给 provider；
+- 坏 JSONL、未知版本、非法 message 和写入失败返回 `session_error`，不静默丢历史；
+- `--no-session` 依赖的 store mock 确认没有读写。
+
+### 手动验收
+
+- 完成一次多轮工具 run，打开项目内 `.pion/sessions/` 检查含 user 的 finalized records 按
+  因果顺序追加；
+- 重启后恢复并继续对话；
+- 检查 session 路径被 `.gitignore` 排除；
+- 说明为什么 command 的环境不是 session 的环境快照、已知 secret 如何脱敏，以及工具输出
+  可能包含未知敏感值这一 V1 限制。
+
+### 退出条件
+
+S-07、S-12、S-13 的路径、格式、恢复、敏感信息、终态和 finalized-only 行为通过临时目录测试；用户明确
+继续后进入 M5。退出前暂停。
+
+## 8. M5：CLI / REPL 产品化
+
+### 概念
+
+学习 `process.argv`、`readline`、stdin/stdout/stderr、信号处理、退出码和交互状态机。
+把前面稳定的内部模块接到用户界面，同时保持 CLI 不侵入模型/工具实现。
+
+### 架构位置
+
+实现 CLI/REPL 与 Application Coordinator：解析模式、加载/禁用 session、展示事件、
+提供确认 callback，并把 Ctrl+C 转为 active run abort 或 idle exit。Coordinator 是唯一
+application-level terminal event owner；active run 的 completed/failed/aborted outcome 都
+先持久化 finalized messages，再发唯一终态，存储失败覆盖为 `run_failed(session_error)`。
+
+### 交付物
+
+- one-shot prompt；
+- REPL，空输入、连续 run 和退出；
+- `continue`、`session`、`no-session`、`help` 的参数/行为；
+- stdout/stderr 输出策略和退出码映射；
+- active/idle Ctrl+C 状态处理；
+- 必要的最小帮助文本和安全提示。
+
+### TypeScript / Node.js 知识点
+
+argv 解析、`readline` 生命周期、异步事件、signal handler、stdin backpressure、标准流
+分离、进程退出和子进程测试替身。
+
+### 自动验证
+
+- controlled stdin/stdout/stderr 的 one-shot、REPL、help 和 no-session 测试；
+- continue/session 恢复最近或指定 session；
+- active Ctrl+C 得到 `run_aborted`/130，idle Ctrl+C 正常退出；
+- 确认期 Ctrl+C 不产生 denied/tool_denied、不执行当前或后续工具、不再请求模型；当前及
+  尚未开始的 calls 各生成 finalized aborted/isError ToolResult，此前结果按规则持久化，
+  存储失败只得到 `run_failed(session_error)`；
+- 参数错误为 2，run/provider/session/internal 错误为 1，成功/help 为 0；
+- 确认提示和模型输出不会互相污染 JSONL 或 stderr 诊断。
+
+### 手动验收
+
+- 通过 one-shot 完成一个只读问答；
+- 在 REPL 中连续完成两次任务并恢复 session；
+- 使用 `no-session` 验证项目内没有新增/修改 session；
+- 对写文件、命令、web 请求观察目标和默认拒绝；
+- 分别在模型等待和空闲提示符按 Ctrl+C。
+
+### 退出条件
+
+S-08、S-13、S-14 的模式、I/O、确认、终态和退出码契约由自动测试和手动操作覆盖；用户明确继续后进入
+M6。退出前暂停。
+
+## 9. M6：V1 加固、集成与端到端验收
+
+### 概念
+
+学习错误边界、资源清理、可观察事件、测试分层和回归控制。重点不是堆新功能，而是把
+S-01–S-16 的承诺变成可重复验证的 V1 检查清单。
+
+### 架构位置
+
+跨层检查 CLI → Coordinator → Loop → Port/Adapter/Registry → 工具 → Session 的数据和
+abort 流；为每个边界补上事件、错误类别、资源限制、secret 脱敏和唯一终态规则。
+
+### 交付物
+
+- 完整 node:test 单元、fake LLM 集成、临时目录 session、controlled CLI 和本地 HTTP 测试；
+- V1 端到端验收 fixtures；
+- 统一错误类别、事件检查和 timeout/size limit 配置；
+- RunResult 与 Coordinator 唯一 terminal event 的回归测试：completed/failed/aborted 先持久化，
+  存储失败只发 `run_failed(session_error)` 并保留原 outcome 诊断；
+- 确认期 abort 的回归测试：无 denied/tool_denied、当前/后续工具无副作用、尚未开始 calls
+  各有 finalized aborted/isError ToolResult、无后续模型请求；assistant/result invariant 可
+  恢复；
+- live smoke 的 opt-in 文档和脱敏检查；
+- README/SPEC/ARCHITECTURE/PLAN 与实际行为的同步 review。
+
+### TypeScript / Node.js 知识点
+
+测试隔离与 fixture、依赖注入、mock/fake、事件观察、资源清理、错误传播、测试超时、
+文件/子进程/HTTP 的生命周期和回归测试设计。
+
+### 自动验证
+
+- `npm run check`；
+- 默认 `node:test` 全部通过，不需要 key、公网或手动输入；
+- 覆盖 M2–M5 的 loop、七工具、确认、session、CLI、abort、timeout、limits、重定向和
+  workspace deny patterns；
+- 敏感字段测试：已知 provider secret 被过滤/脱敏且不进入日志；文档/测试明确未知 secret
+  不保证隔离，session 作为本地敏感数据；
+- live smoke 单独执行、明确标记，不影响默认结果；
+- 与 SPEC 追踪矩阵逐项核对并记录结果。
+
+### 手动验收
+
+按 SPEC 的六个 V1 场景完整走一遍：问答、改代码批准/拒绝、命令、web（含重定向）、session
+恢复、active/idle Ctrl+C（含确认期 abort）。记录实际输出、退出码、session 文件和未解决限制。
+
+### 退出条件
+
+S-01–S-16 的必需验收全部通过或有明确的用户批准例外；没有把 VNext 功能偷偷纳入；
+文档与代码一致；用户明确把当前状态标记为 V1 MVP 并继续进行 M7 review。退出前暂停。
+
+## 10. M7：对照 Pi 与 VNext 决策
+
+### 概念
+
+学习如何阅读一个较大的 TypeScript agent 工程：从 `earendil-works/pi` 的 agent-loop、
+provider、coding-agent、session 和 UI 边界出发，区分「我们已经理解并实现的机制」与
+「为了产品化而存在的复杂度」。
+
+### 架构位置
+
+这是 V1 之后的架构 review，不直接把 Pi 的扩展能力加入生产代码。只评估它们对
+AgentMessage、LLM Port、Tool Registry、RunEvent、Session Store 和安全模型的影响。
+
+### 交付物
+
+- 一份对照笔记（可作为后续独立文档），记录 Pi 与 `pion` 的边界/差异；
+- 至少一个差异的因果解释：它解决了什么问题，`pion` 当前为何暂不需要；
+- VNext 候选的优先级、风险、迁移点和独立验收草案；
+- 若要贡献上游，先形成单独 proposal，不在本阶段直接修改公共 API 或引入大 refactor。
+
+### TypeScript / Node.js 知识点
+
+大型仓库导航、模块依赖、事件驱动设计、类型抽象演进、兼容性、测试作为架构文档，以及
+从 MVP 到产品化时识别真实复杂度。
+
+### 自动验证
+
+- 文档链接、版本/研究基线和当前实现引用可访问；
+- 对照笔记中的结论能由源码位置或可复现实验支持；
+- V1 默认测试仍通过，M7 不改变运行行为；
+- 新的 VNext 建议没有混入 SPEC 的 V1 验收。
+
+### 手动验收
+
+- 能画出 Pi 与 `pion` 的 agent loop/adapter/session 对照；
+- 能解释至少一个 Pi 的复杂机制为何解决了更大的产品问题；
+- 能从候选中选出下一步 MVP，并说明不会破坏现有 finalized message、确认和 session 契约。
+
+### 退出条件
+
+完成有证据的对照和 VNext 决策，V1 仍可回滚、可验证、边界清晰。用户选择下一项独立
+任务后，重新建立新的 Task Contract；M7 结束前暂停。
+
+## 11. 里程碑提交规则
+
+每个里程碑通过退出条件后，按以下顺序维护 Git 检查点：
+
+1. `git status` 确认只包含当前里程碑相关变更；
+2. 检查 staged diff 和敏感信息（特别是 key、env、session、日志）；
+3. 执行该阶段的自动验证，并记录命令和结果；
+4. 只暂存相关文件，创建一个清晰、独立的里程碑提交；
+5. 提交信息不含 `Co-Authored-By`、AI 签名或其他自动生成署名；
+6. 如需回滚，使用 Git 的可恢复历史，不破坏用户已有提交。
+
+实现过程中若发现当前工作区有用户无关变更，不擅自覆盖或混入提交；先保留、避让并报告。

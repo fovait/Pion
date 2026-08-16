@@ -1,0 +1,424 @@
+# pion 架构手册（ARCHITECTURE）
+
+本文档回答「为什么这样拆分、运行时如何协作」。它描述目标 V1 的模块边界和数据流，
+不把尚未实现的模块写成当前能力。行为、错误和验收以
+[`SPEC.md`](SPEC.md) 为准，分阶段实现以 [`PLAN.md`](PLAN.md) 为准。
+
+## 1. 设计目标与取舍
+
+`pion` 要同时满足两个目标：
+
+1. 能在可信的本地项目中完成一个小而完整的 coding-agent 闭环；
+2. 每个关键抽象都能对应一个 TypeScript / Node.js 学习点，并且可以用 fake LLM 和临时
+   资源独立验证。
+
+因此，V1 选择单 provider、单进程、串行工具和线性 session。它有意不提前引入多 provider
+注册、并发调度、session 树或插件系统。这些功能可能有价值，但会把学习重点从「消息、
+边界、状态和错误」转移到平台抽象。
+
+参考实现是 [`earendil-works/pi`](https://github.com/earendil-works/pi)，重点研究其
+[`agent-loop.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
+以及 agent、provider、coding-agent 和 UI 之间的职责分离。`pion` 只借鉴设计问题和
+机制，不复刻实现，也不兼容 Pi 的公共 API。
+
+## 2. 系统总览
+
+```mermaid
+flowchart LR
+    USER[用户] --> CLI[CLI / REPL]
+    CLI --> APP[Application Coordinator]
+    APP --> LOOP[Agent Loop]
+    LOOP --> PORT[LLM Port]
+    PORT --> DS[DeepSeek Adapter]
+    DS --> API[DeepSeek API]
+    LOOP --> REG[Tool Registry]
+    REG --> GATE[Confirmation Gate]
+    GATE --> TOOL[Tool Implementations]
+    LOOP --> EV[Run Events]
+    EV --> APP
+    APP --> STORE[Session Store]
+    STORE --> JSONL[.pion/sessions/*.jsonl]
+```
+
+核心数据流是：
+
+```text
+用户输入
+  ↓
+Coordinator 加载历史并追加 user message
+  ↓
+Agent Loop 调 LLM Port
+  ↓
+DeepSeek Adapter 把 wire stream 转成内部流事件
+  ↓
+assistant message finalized → Agent Loop 返回 RunResult
+  ├── 无 tool call → completed outcome
+  └── 有 tool call → Registry 校验 → Confirmation Gate → tool result finalized
+                                      ↓
+                                 回到 Agent Loop
+  ↓
+Coordinator 对 completed/failed/aborted outcome 按因果顺序追加本次所有可持久化
+finalized messages（含 user）到线性 JSONL
+  ↓
+Session 成功 → Coordinator 发唯一 application-level terminal event
+Session 失败 → Coordinator 只发 run_failed(session_error)，保留原 outcome 诊断
+```
+
+如果确认期间 abort，一个 assistant message 中已完成的 tool result 保留；当前及所有尚未
+开始的 tool calls 各生成 finalized `status: "aborted"`、`isError` 语义的 ToolResult。当前
+和后续工具都不执行，也不再请求模型；Coordinator 持久化 assistant tool-call message 与
+一一对应结果后只发 `run_aborted`，存储失败则只发 `run_failed(session_error)`。
+
+这里有两个必须保持的边界：
+
+- provider wire 格式只存在于 DeepSeek Adapter 内；Agent Loop、工具和 session 使用内部
+  类型。
+- streaming delta 只存在于当前 run 的内存和事件流；session 只接收 finalized messages。
+- Agent Loop 只返回内部 `RunResult` 和非终态流事件；`run_completed`、`run_failed`、
+  `run_aborted` 由 Application Coordinator 在持久化边界之后各发一次。
+
+## 3. 模块职责与依赖方向
+
+### 3.1 CLI / REPL
+
+职责：
+
+- 解析 one-shot、REPL、continue/session、no-session、help 等模式；
+- 创建或取消当前 run 的 `AbortController`；
+- 将文本 delta、工具确认、错误和结果展示给用户；
+- 区分 stdout、stderr 和退出码。
+
+不负责：DeepSeek 请求格式、工具参数校验、文件读写或 session JSONL 解析。CLI 只通过
+Coordinator 的输入和强类型事件工作。
+
+### 3.2 Application Coordinator
+
+Coordinator 是应用编排层，负责：
+
+- 以 cwd、配置和 CLI 选项组装一次 run；
+- 加载系统指令和 session 历史，创建 user message；
+- 把 Registry 的确认回调连接到 CLI；
+- 订阅 Agent Loop 事件并转发给 UI；
+- 在 run 结束边界统一调用 Session Store，并在持久化成功后发唯一 application-level
+  terminal event；持久化失败只能转成 `run_failed(session_error)`，保留原 Loop outcome
+  作为诊断原因。持久化的 assistant tool-call message 必须与 finalized ToolResult 一一
+  对应。
+
+Coordinator 不实现 `while` 循环；这样可以让 Agent Loop 在没有终端的测试中运行。
+
+### 3.3 Agent Loop
+
+Agent Loop 是一个有明确终止条件的状态机：
+
+```text
+idle
+  ↓ start
+requesting_model ── abort/error ──→ aborted/failed
+  ↓ finalized assistant
+dispatching_tools ── denied/tool error ──→ append tool result
+  ↓ no tool calls
+completed (internal RunResult)
+```
+
+每一轮负责：
+
+1. 把当前内部消息和 readonly `ToolSpec[]` 交给 LLM Port；
+2. 消费流事件并组装一份完整 assistant message；
+3. 没有 tool call 时完成；
+4. 有 tool call 时按顺序调用 Registry，把结果追加回上下文；若确认期间 abort，则保留
+   已完成结果，并为当前及所有未开始 call 生成 aborted/isError ToolResult，不执行它们；
+5. 检查 abort 和 `maxTurns` 后进入下一轮。
+
+它不关心用户确认是通过终端、测试 fake 还是未来的其他 UI 实现的，只等待一个确认
+决策结果；它不直接发 application-level terminal event。
+
+### 3.4 LLM Port 与 DeepSeek Adapter
+
+Port 是内部最小接口，概念上只需要：
+
+```text
+stream(messages: AgentMessage[], tools: readonly ToolSpec[], signal): AsyncIterable<LLMEvent>
+```
+
+其中 `LLMEvent` 至少能表达文本 delta、tool-call delta、usage（如 provider 提供）和
+stream 完成。它不暴露 `fetch`、HTTP header 或 DeepSeek 的请求对象。
+
+provider-facing `ToolSpec` 只有 `name`、`description` 和 `parameters` JSON Schema。
+M1 只定义/传递 `ToolSpec`，纯文本对话可以传 `[]`；M2 才由 Registry-owned
+`ToolDefinition` 组合/扩展它，并添加确认策略、`execute` 和结果 limit。LLM Port 只接收
+readonly `ToolSpec[]`，永远不持有执行函数。
+
+DeepSeek Adapter 负责：
+
+- 从 `DEEPSEEK_API_KEY` 读取 key，不把 key 放进内部消息；
+- 组装 DeepSeek/OpenAI-compatible wire request；
+- 通过 Node `fetch` 发送请求，消费 SSE/stream；
+- 增量组装 provider 的 tool-call id、名称和参数片段；
+- 将 provider 错误和协议错误转成内部错误；
+- 响应 `AbortSignal`、timeout 和 body size limit。
+
+开始 M1 实现前必须进行一次 DeepSeek 官方文档 preflight，并在 M1 实现记录中记录实际
+核对日期、结论和链接：
+
+- [Create Chat Completion](https://api-docs.deepseek.com/api/create-chat-completion/)
+- [List Models](https://api-docs.deepseek.com/api/list-models/)
+- [Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)
+
+preflight 至少核对 base URL/endpoint、当前可用模型名、Chat Completions streaming/SSE
+和 tool calls/function calling 字段。当前模型名不能永久固化为架构常量，应在 adapter
+配置中集中管理，并以 M1 实际核对结果为准；provider 协议变更时重新核对并同步文档。
+
+这样做的学习价值是把「通用 agent 语义」和「一个 provider 的协议」分开。未来增加
+provider 时应新增 adapter，而不是让 Agent Loop 出现 provider 分支。
+
+### 3.5 Tool Registry 与具体工具
+
+Registry 保存 Registry-owned `ToolDefinition`，并提供统一的执行入口。它组合 provider-facing
+`ToolSpec` 与确认策略、`execute` 函数和结果 limit；这些执行函数只存在 Registry 一侧，
+不会跨入 LLM Port：
+
+```text
+unknown args
+   ↓
+JSON Schema / runtime validation
+   ↓
+prepare display target
+   ↓
+if requiresConfirmation → y/N gate
+   ↓
+execute(ctx, validatedArgs, signal)
+   ↓
+normalize bounded ToolResult
+```
+
+统一入口是确认策略和错误标准化的唯一边界。具体工具只实现自己的 I/O：
+
+- 文件工具使用 `fs/promises`；
+- `grep` 负责遍历和匹配；
+- `run_command` 使用 Node 子进程能力；
+- `web_fetch` 使用 Node `fetch`，初始 URL 只允许 `http`/`https`，最多自动跟随 5 次同源
+  重定向；跨源或协议变化不请求目标，返回包含目标 URL 的结构化结果，要求模型发起新的
+  tool call 重新确认。每个 redirect target 都重新校验协议。
+
+具体工具不读取 CLI 输入、不打印确认提示、不写 session，也不直接调用模型。
+
+自动读取/列举/搜索工具（`read_file`、`list_directory`、`grep`）将相对或绝对目标规范化
+到启动 cwd，拒绝 cwd 外目标（含 symlink realpath escape），并默认拒绝直接读取/搜索
+`.env`、`.env.*`、`.pion/sessions/**`、`.git/**`。deny patterns 集中配置并测试；这只是
+文件工具策略，确认后的 `run_command` 仍可能绕过它，不是沙箱。
+
+### 3.6 Session Store
+
+Session Store 只认识内部 finalized messages 和版本化记录：
+
+```text
+AgentMessage[] ──serialize──→ JSONL record
+JSONL record ──validate──→ AgentMessage[]
+```
+
+它默认写入项目内 `.pion/sessions/`，采用线性追加，不实现树、分支、compaction 或
+自动摘要。它不主动记录 `process.env` 快照、key、认证 header 或 provider 请求体；已知
+provider secret 在 ToolResult、message 和 session 边界统一替换脱敏，且不写入日志。由于
+ToolResult 可能包含仓库内容、命令/网页输出及未知敏感数据，session 必须视为本地敏感数据。
+
+## 4. 内部数据模型
+
+具体接口会在实现阶段按学习节奏落地，以下是必须保持的语义，而不是要求一次性建成的
+最终类型文件。
+
+### 4.1 AgentMessage
+
+内部消息可用 TypeScript 判别联合表达：
+
+```text
+AgentMessage
+├── { role: "system", content: string }
+├── { role: "user", content: string }
+├── { role: "assistant", content, toolCalls?: ToolCall[] }
+└── { role: "tool", toolCallId, name, result: ToolResult }
+```
+
+需要传给 provider 的时候，由 adapter 映射到 wire message；从 provider 回来的 delta 先
+由 adapter 组装，再生成 assistant message。session 只序列化该内部模型，不序列化
+provider 专属字段。
+
+### 4.2 ToolSpec、ToolDefinition / ToolResult
+
+provider-facing `ToolSpec` 仅包含名称、描述和参数 JSON Schema；Registry-owned
+`ToolDefinition` 组合/扩展它，另含确认策略、执行函数和输出限制。`LLMPort` 永远只接收
+readonly `ToolSpec[]`。`ToolResult` 至少区分：`success`、`error`、`denied`、`aborted` 和
+`truncated`，并带 tool call id；`aborted` 结果具有 `status: "aborted"` 和 `isError: true`
+语义。传给模型的内容必须是有限、可序列化的结构；已知 provider secret 值在
+ToolResult/message/session 边界统一替换，未知敏感数据不保证可识别或隔离。
+
+### 4.3 RunEvent
+
+事件是一份面向 UI 和测试的观察协议，至少包含：
+
+```text
+run_started
+assistant_delta
+assistant_message_finalized
+tool_call_requested
+tool_confirmation_required
+tool_started
+tool_finished
+tool_denied
+run_completed
+run_aborted
+run_failed
+```
+
+事件带 `runId`；与工具有关的事件带 `toolCallId`。事件是观察，不是 session 数据；尤其
+不能因为收到了 `assistant_delta` 就追加一行半成品消息。Agent Loop 只返回内部
+`RunResult` 和非终态事件；`run_completed`、`run_failed`、`run_aborted` 由 Coordinator 在
+持久化边界之后各发一次。确认期 abort 不发 `tool_denied`，而是为当前及所有尚未开始的
+tool calls 生成 finalized aborted ToolResult。
+
+## 5. 确认门与副作用边界
+
+确认门必须在 Registry 的统一入口，行为如下：
+
+```text
+Tool call
+   ↓ 参数校验
+需要确认？ ── 否 ──→ 执行只读工具
+   │ 是
+   ↓
+显示目标 + "[y/N]"
+   ├── y/Y → 执行一次
+   ├── 其他/EOF → finalized denied result，不执行，可继续模型
+   └── Ctrl+C/AbortSignal → aborted；当前/后续 calls 各有 aborted result，不执行、不再请求模型
+```
+
+`read_file`、`list_directory`、`grep` 自动执行。`write_file`、`edit_file`、
+`run_command` 和 `web_fetch` 每次都确认，且提示必须展示文件路径、command/cwd 或 URL。
+`web_fetch` 即使使用 GET，也属于外部网络动作。
+
+拒绝必须发生在副作用之前：底层写文件、子进程和网络函数都不能被调用。被拒绝的
+finalized tool result 仍然进入 Agent Loop，让模型决定解释、换方案或结束；它不是一个
+静默跳过。确认期 abort 不产生 denied/tool_denied，不执行当前或后续工具，也不再进入下一次
+模型请求；当前及所有尚未开始的 tool calls 各生成 finalized `status: "aborted"`、
+`isError: true` 语义的 ToolResult，已完成的先前结果保留。
+
+这个确认门是用户意图保护，不是沙箱。V1 进程仍继承当前用户权限，cwd 只是默认解析
+上下文，不能阻止确认后的命令访问其有权限访问的资源。
+
+## 6. Session 生命周期
+
+一次有 session 的 run：
+
+```text
+open/create .pion/sessions/<id>.jsonl
+      ↓
+load + validate existing records
+      ↓
+append user message in memory
+      ↓
+run loop; only finalized messages become durable
+      ↓
+at the persistence boundary, append all persistable finalized messages
+from this run, including the user message, in causal order
+      ↓
+session success → Coordinator emits the one terminal event
+session failure → only run_failed(session_error), preserving original outcome
+```
+
+实现时需要明确「run 失败时哪些已经 finalized 的消息可写入」；V1 至少要把本次 run
+已经 finalized 且可持久化的消息（含 user）按因果顺序追加，不能写入未完成的 delta，也
+不能把失败伪装为成功。completed/failed/aborted 都先走这个持久化边界；no-session 跳过
+存储。每个 finalized assistant tool-call message 必须恰有一个对应 finalized ToolResult，
+包括确认期为尚未开始 call 生成的 `status: "aborted"`/`isError: true` 结果；load 时发现
+悬空或重复关联必须是 `session_error`，不能静默发送给 provider，也不能先发 completed/
+aborted 再补发 failed。
+
+`.pion/sessions/` 已列入项目 `.gitignore`，避免把运行时历史默认纳入 Git。session
+不主动记录 key/env/header，但仍可能包含源代码片段、命令/网页输出及未知敏感数据；用户
+必须把它视为本地敏感运行数据。已知 provider secret 在持久化边界统一替换脱敏，secret
+值不写入日志。
+
+## 7. 取消、错误与资源生命周期
+
+### 7.1 Abort 传播
+
+```text
+CLI Ctrl+C
+    ↓
+AbortController.abort()
+    ↓
+Coordinator → Agent Loop → LLM fetch / confirmation / tool
+    ↓
+Loop returns aborted → finalize aborted results for current/unstarted calls
+    ↓
+Coordinator persists assistant tool-call message/results → one run_aborted
+```
+
+active run 的 abort 不得启动后续 tool call；正在执行的 fetch、子进程和可取消的文件/搜索
+操作要尽快结束并释放资源。确认期 abort 不生成 denied/tool_denied，不执行当前或后续工具，
+不再请求模型；当前及所有尚未开始的 tool calls 各生成 finalized aborted/isError ToolResult，
+已完成的先前结果保留。如果持久化此前 finalized messages 或这些结果失败，唯一终态改为
+`run_failed(session_error)`。idle REPL 的 Ctrl+C 走进程退出路径。
+
+### 7.2 错误边界
+
+- 参数和 schema 错误在 Registry 内变成 tool error；
+- 文件、命令和网络执行错误变成 tool result，通常允许模型继续；
+- provider/协议错误和内部不变量错误让 Loop 返回 failed result；Coordinator 负责终态；
+- session 错误覆盖原终态，最终只能是 `run_failed(session_error)`，并保留原 outcome 诊断；
+- 用户 `n`/`N`、空、无效输入或 EOF 是 finalized `denied` result，不等于 process failure；
+- 确认期 Ctrl+C/AbortSignal 是 aborted，不产生 denied/tool_denied；当前及所有尚未开始的
+  calls 各有 finalized aborted/isError ToolResult，不再请求模型；
+- CLI 负责把错误类别映射到 stderr 和退出码。
+
+每个外部资源都有 timeout 和 size limit。初始默认值见 SPEC：模型/命令 60s、web 30s、
+tool result 64 KiB、web response 1 MiB、loop 20 turns。限制集中配置，不能由单个工具
+绕过。
+
+## 8. 测试架构
+
+测试优先验证边界而不是依赖真实模型的“聪明程度”：
+
+```text
+Pure unit tests
+  ├── wire/SSE parser
+  ├── message conversion
+  ├── ToolSpec/ToolDefinition + confirmation gate
+  └── tool behavior/limits
+        ↓
+Agent Loop + scripted fake LLM
+        ↓
+Session + temporary directory
+        ↓
+CLI + controlled stdio
+      ↓
+web_fetch + local HTTP server
+      ↓
+optional live DeepSeek smoke
+```
+
+默认测试使用 Node `node:test`、临时目录和本地 HTTP server；不要求 API key 或公网。
+fake LLM 应能精确安排无工具、多轮工具、未知工具、拒绝、确认期 abort、错误、maxTurns
+和 abort 后不再请求模型，让 loop 测试成为确定性的协议测试，而非端到端猜测。多工具
+回归必须覆盖第 1 个 tool 完成、第 2 个在确认时 abort、第 3 个未启动：第 2/3 个无副作用、
+无 denied/tool_denied，各有 finalized aborted/isError ToolResult，无后续模型请求，session
+因果完整且可恢复。测试还要验证 Agent Loop 不发 application-level terminal event，由
+Coordinator 在持久化成功后只发一个终态；持久化失败时只发 `run_failed(session_error)`。
+
+文件工具测试覆盖 cwd 外路径、symlink realpath escape、`.env`/`.env.*`、`.pion/sessions/**`
+和 `.git/**` deny patterns。secret 测试断言已知 provider secret 被过滤/脱敏、不会进入
+日志，且明确未知 secret 不保证被隔离。web_fetch 的本地 HTTP 测试覆盖同源重定向成功、
+循环/超过 5 次停止、跨源停止且未请求目标。
+
+## 9. 演进边界
+
+V1 稳定后，可能按独立设计引入：
+
+- provider adapter 注册表；
+- 更丰富的 TUI 和结构化输出；
+- 并行工具与资源调度；
+- session tree、分支、compaction；
+- retry/backoff、扩展和 skills；
+- OS/container 级沙箱。
+
+每一项都必须先回答它对 AgentMessage、事件、session 和安全模型的影响，并更新 SPEC、
+ARCHITECTURE 和 PLAN；不能把 VNext 的抽象提前泄漏进 V1 的最小实现。

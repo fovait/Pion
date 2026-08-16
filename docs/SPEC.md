@@ -1,117 +1,437 @@
-# pion 规格说明（SPEC）
+# pion 功能规格说明（SPEC）
 
-本文档回答「做什么」：功能范围、行为、边界条件、验收标准。
-配套文档：`docs/PLAN.md`（怎么做、按什么顺序）。
+本文档回答「做什么」：定义 `pion` V1 的用户可见行为、模块契约、边界和验收标准。
+它不描述每个模块为什么这样拆分；设计理由和依赖方向见
+[`docs/ARCHITECTURE.md`](ARCHITECTURE.md)，实施顺序和学习任务见
+[`docs/PLAN.md`](PLAN.md)。
 
-## 1. 项目目标
+## 1. 项目定位与研究基线
 
-从零实现一个**定制化 coding agent**：用户通过命令行下达指令，agent 自主调用工具
-（读文件、改文件、跑命令、搜索、抓网页）完成任务。
+`pion` 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个人 coding agent，
+在可运行的 MVP 上逐层学习模型协议、工具调用、Agent Loop、会话和 CLI。
 
-本项目同时是 TypeScript + Node.js 的学习载体，参考实现为 earendil-works/pi（Pi Agent Harness）。
+研究原型是当前的 [`earendil-works/pi`](https://github.com/earendil-works/pi)；Agent Loop
+的阅读入口是其
+[`packages/agent/src/agent-loop.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)。
+这里的「参考」表示研究机制、边界和演进问题，不表示要复刻 Pi 的全部功能、代码组织或
+公共 API。`pion` 的实现以本项目的学习目标和本规格为准。
 
-## 2. 整体架构
+## 2. 当前状态与 V1 边界
+
+### 2.1 当前真实状态
+
+当前仓库是阶段 0 的 Node + TypeScript 脚手架：`src/index.ts` 只读取
+`package.json`、展示基础语言/运行时行为，并判断 `DEEPSEEK_API_KEY` 是否设置。真实的
+DeepSeek 请求、流式响应解析、Agent Loop、工具、确认、session 和 REPL 尚未实现。
+
+`npm run start` 与 `npm run check` 目前只验证脚手架；不能据此宣称 V1 已经可用。
+
+### 2.2 V1 目标
+
+V1 是一个单进程、单用户、单 DeepSeek provider、面向可信本地仓库的命令行 coding agent：
+
+- 支持一次性任务和交互式 REPL。
+- 以流式方式接收模型文本和工具调用，并串行执行工具形成 Agent Loop。
+- 提供七个工具：`read_file`、`write_file`、`edit_file`、`list_directory`、`grep`、
+  `run_command`、`web_fetch`。
+- 保存和恢复项目内的线性 JSONL session。
+- 有统一的确认、错误、取消、超时和输出大小限制。
+- 默认测试不依赖 API key、公网或真实模型。
+
+### 2.3 V1 non-goals 与 VNext
+
+V1 明确不包含：多 provider 注册体系、TUI、JSON/RPC 或 SDK、工具并行、steering/
+follow-up 队列、session 树/分支、自动 compaction、retry/backoff、extensions/skills/
+插件、多模态、自动 Git 提交/推送，以及真正的操作系统沙箱。
+
+这些属于 VNext 候选，必须在独立设计和验收中引入，不能因为实现方便而提前改变 V1
+契约。
+
+## 3. 全局技术和运行约束
+
+- 项目名和 CLI 命令：`pion`。
+- TypeScript 由 Node 原生运行，仅使用 erasable syntax；不使用 `enum`、`namespace`、
+  参数属性等需要额外运行时转换的语法。
+- ESM；`package.json` 使用 `"type": "module"`，本地导入使用显式 `.ts` 扩展名。
+- LLM 使用 DeepSeek OpenAI-compatible API，base URL 为
+  `https://api.deepseek.com`；key 仅从 `DEEPSEEK_API_KEY` 读取。
+- 优先使用 Node 内置能力（`fetch`、`fs/promises`、`child_process`、`readline` 等），
+  不为 V1 引入非必要生产依赖。
+- 默认工作目录是启动 `pion` 时的 `process.cwd()`；相对路径以它为基准。
+- 自动读取/列举/搜索工具将相对或绝对目标规范化到启动 cwd；拒绝 cwd 外目标（包括
+  symlink realpath escape），并默认拒绝直接读取/搜索 `.env`、`.env.*`、`.pion/sessions/**`、
+  `.git/**`。deny patterns 必须集中配置并测试；这只是文件工具策略，不是沙箱。
+- 工具执行保持串行，单个 run 只由一个 active loop 驱动。
+
+## 4. 顶层架构契约
 
 ```mermaid
 flowchart TD
-    A[CLI / REPL] --> B[Agent Loop<br/>核心 while 循环]
-    B --> C[Context<br/>消息历史 + 系统提示]
-    B --> D[LLM Client<br/>DeepSeek 流式]
-    B --> E[Tool Registry<br/>工具注册表]
-    E --> F[read_file / write_file / edit_file]
-    E --> G[run_command / grep / list_directory]
-    E --> H[web_fetch]
-    C --> I[Session<br/>JSON 持久化]
-    D --> J[DeepSeek API]
+    CLI[CLI / REPL\n输入、显示、Ctrl+C] --> APP[Application Coordinator\n组装依赖、路由事件、持久化]
+    APP --> LOOP[Agent Loop\nmodel → tool → model]
+    LOOP --> PORT[小型 LLM Port\n内部消息与流事件]
+    PORT --> DS[DeepSeek Adapter\nHTTP、SSE、wire message]
+    LOOP --> REG[Tool Registry\nschema、校验、确认、分派]
+    REG --> TOOLS[七个工具\n文件、搜索、命令、网络]
+    LOOP --> EVENTS[强类型运行事件]
+    EVENTS --> APP
+    APP --> SESSION[线性 JSONL Session\n只追加 finalized messages]
 ```
 
-## 3. V1 功能范围
+模块职责必须保持如下边界：
 
-V1 是一个**单模型、命令行、可持久化会话**的 coding agent。
+- CLI/REPL 负责参数、提示符、展示事件和 Ctrl+C，不直接实现模型协议或工具细节。
+- Application Coordinator 负责一次 run 的组装、系统提示/历史加载、事件路由和 session
+  写入；它是唯一 application-level `run_completed`、`run_failed`、`run_aborted` 终态事件
+  的 owner，不决定 Agent Loop 的内部循环条件。
+- Agent Loop 负责模型轮次、工具调用顺序、内部终止条件和 abort 传播；它只返回内部
+  `RunResult` 并发出非终态流事件，永不直接发 application-level 终态事件。
+- LLM Port 只暴露 `stream` 等最小能力；DeepSeek Adapter 负责 HTTP、鉴权、SSE 和
+  provider wire message 的转换。
+- Tool Registry 负责工具定义、参数校验、统一执行边界和结果标准化；具体工具不直接
+  调用 CLI 或 session。
+- Session 只追加已经 finalized 的内部消息，并在统一边界应用已知 secret 脱敏；它不主动
+  记录 provider 请求体、key、完整环境快照或认证 header。ToolResult 仍可能含仓库内容、
+  命令/网页输出及未知敏感数据，因此 session 是本地敏感数据。
 
-### 3.1 核心功能
+内部 `AgentMessage` 必须与 DeepSeek/OpenAI-compatible wire message 分离：provider 的
+字段、delta 组装和 tool-call id 只在 adapter 边界内转换，不能让工具或 session 依赖
+provider 的字段形状。
 
-1. 与 DeepSeek 模型对话，**流式**输出回复。
-2. **Agent Loop**：模型可多轮调用工具，直到任务完成或用户中止。
-3. 工具集（7 个）：`read_file`、`write_file`、`edit_file`、`list_directory`、`grep`、`run_command`、`web_fetch`。
-4. **会话持久化**：保存对话历史，下次能恢复继续。
+## 5. Agent Loop 契约
 
-### 3.2 Non-goals（V1 明确不做）
+一次 run 的控制流如下：
 
-- 图形化 TUI（先用最简单的命令行 REPL）
-- 多 provider 抽象（仅 DeepSeek）
-- 权限系统 / 沙箱（使用用户当前系统权限）
-- 工具并行执行（先串行）
-- 上下文自动压缩 / 摘要
-- git 自动提交等 git 操作
+```text
+用户输入 finalized user message
+             ↓
+      写入当前内存上下文
+             ↓
+       LLM stream 一轮
+             ↓
+  组装 finalized assistant message
+       ┌─────┴─────┐
+       │           │
+   无工具调用     有工具调用
+       │           ↓
+   run complete   串行逐个执行
+                       ↓
+             finalized tool result
+                       ↓
+                 回到 LLM stream
+```
 
-## 4. 技术约束
+Agent Loop 只返回内部 `RunResult`（例如 completed、failed、aborted 及诊断信息）和非终态
+流事件；它不发 `run_completed`、`run_failed` 或 `run_aborted`。Application Coordinator
+是唯一 application-level 终态事件 owner。
 
-- 项目名 / CLI 命令：`pion`。
-- 语言：TypeScript，由 Node 原生运行（仅 erasable syntax：不用 `enum` / `namespace` / 参数属性）。
-- 模块：ESM（`"type": "module"`，本地导入使用显式 `.ts` 扩展名）。
-- LLM：DeepSeek API（OpenAI 兼容，base URL `https://api.deepseek.com`）。
-- 依赖：优先 Node 内置模块，非必要不引入第三方依赖。
-- API key 通过环境变量 `DEEPSEEK_API_KEY` 提供，不硬编码进代码。
+必须满足：
 
-## 5. 工具规格
+1. 每一轮只发送当前上下文和 readonly `ToolSpec[]`；工具调用按模型给出的顺序串行处理。
+2. assistant 的文本、tool call 和 tool result 在一轮结束后才成为 finalized message；
+   流式 delta 仅用于 UI 和内存组装，不直接写 session。
+3. 没有 tool call 时完成 run；达到 `maxTurns` 时以明确错误结束，不无限循环。
+4. 未知工具名、参数不是合法 JSON、参数校验失败和工具执行失败，都转换为结构化的
+   tool result 返回模型；这些情况不能让整个进程崩溃。
+5. provider 协议错误、HTTP 错误和内部不变量错误使 Loop 返回 failed result，并通过错误
+   事件/诊断报告；session 写入由 Coordinator 在终态边界处理，不能吞掉错误，也不能伪装
+   为成功。
+6. `AbortSignal` 从 CLI 传入 loop、LLM 请求和工具；abort 后不得执行当前或后续工具，也
+   不得再请求模型。若一个 assistant message 含多个 tool calls，已完成的先前 tool result
+   保留；当前及所有尚未开始的 tool calls 各生成一个 finalized、`status: "aborted"` 且
+   `isError` 语义为 true 的 ToolResult，用于协议闭合。
+7. 一个 run 结束后，Coordinator 对 completed/failed/aborted outcome 都先尝试按因果顺序
+   持久化本次所有可持久化 finalized messages（包括 user、assistant tool-call message 及
+   一一对应的 tool results），再发唯一终态事件；未完成 delta 不持久化。
+8. 有 session 时，若持久化失败，最终只能发 `run_failed`，错误类别为 `session_error`，
+   并保留原 Loop outcome 作为诊断原因；不能先发 completed/aborted 后再发 failed。无
+   session 时跳过存储，但仍只发一个终态事件。
 
-每个工具定义：输入、输出、错误行为、验收标准。
+推荐的初始 `maxTurns` 是 20；它是配置项而不是无限制默认值。
 
-### 5.1 read_file
+## 6. 消息、工具和运行事件
 
-- 输入：`path`（文件路径）
-- 输出：文件文本内容
-- 错误：文件不存在、是目录、无权限 → 返回清晰错误信息（不崩溃）
-- 验收：能读项目内任意文件；读不存在的文件返回清晰错误
+### 6.1 内部消息
 
-### 5.2 write_file
+内部消息至少覆盖以下角色/形状：
 
-- 输入：`path`、`content`
-- 输出：成功确认（路径 + 写入字节数）
-- 行为：覆盖已存在文件；父目录不存在时自动创建
-- 验收：能新建/覆盖文件；能自动创建父目录
+- `system`：运行时系统指令；默认不由用户直接编辑。
+- `user`：用户输入。
+- `assistant`：模型文本和/或结构化 tool calls。
+- `tool`：对应某个 tool call 的结构化结果。
 
-### 5.3 edit_file
+每个 tool call/result 都带稳定的 `toolCallId`；消息序列保持因果顺序。内部消息允许
+带 `metadata`，但 metadata 不得主动记录 API key、完整 `process.env`、认证 header 或其他
+provider secret。ToolResult 可能携带仓库内容、命令/网页输出及未知敏感数据；统一边界
+必须对当前进程已配置的已知 provider secret 值做一致替换脱敏，不能声称未知 secret 已
+被隔离。
 
-- 输入：`path`、`old_text`、`new_text`
-- 输出：精确替换结果
-- 行为：精确匹配 `old_text` 并替换为 `new_text`
-- 错误：`old_text` 不匹配、或多个匹配（不唯一）→ 返回错误且**不做任何修改**
-- 验收：精确替换一次；不唯一/不匹配时安全失败，不破坏代码
+Session invariant：每个被持久化的 finalized assistant tool-call message，必须恰有一个
+具有相同 `toolCallId` 的 finalized ToolResult；结果可以是 success、error、denied 或
+`status: "aborted"`/`isError: true`。session load 必须校验一一对应关系，发现悬空或重复
+关联时返回 `session_error`，不得静默把不完整历史发送给 provider。
 
-### 5.4 list_directory
+### 6.2 Tool Registry 与统一执行边界
 
-- 输入：`path`（可选）
-- 输出：目录内容列表（文件 / 子目录，标注类型）
-- 行为：默认忽略 `node_modules`、`.git` 等重量级目录
-- 验收：能列出目录；默认跳过重量级目录
+provider-facing `ToolSpec` 仅包含 `name`、`description` 和 `parameters` JSON Schema。
+Registry-owned `ToolDefinition` 组合/扩展 `ToolSpec`，另含确认策略、`execute` 函数和
+结果大小限制。LLM Port 只接收 readonly `ToolSpec[]`，永远不持有执行函数。M1 只定义和
+传递 `ToolSpec`（纯文本对话可以传 `[]`）；M2 才定义 `ToolDefinition`、Registry 和执行
+路径。来自模型的参数先作为 `unknown` 接收，再运行时校验；不能只依赖 TypeScript 类型
+断言。
 
-### 5.5 grep
+确认门位于 Registry 的统一执行边界，而不是散落在七个工具中：
 
-- 输入：`pattern`、`path`（可选）
-- 输出：匹配的文件、行号、行内容
-- 验收：支持正则搜索，结果包含文件 + 行号
+| 工具 | 默认策略 | 确认时展示的目标 |
+| --- | --- | --- |
+| `read_file` | 自动执行 | 规范化后的文件路径 |
+| `list_directory` | 自动执行 | 规范化后的目录路径 |
+| `grep` | 自动执行 | pattern 与搜索路径 |
+| `write_file` | 每次 `y/N` | 文件路径、预计写入内容摘要/大小 |
+| `edit_file` | 每次 `y/N` | 文件路径、替换摘要/大小 |
+| `run_command` | 每次 `y/N` | 完整 command、cwd |
+| `web_fetch` | 每次 `y/N` | 完整 URL；这是外部网络动作 |
 
-### 5.6 run_command
+确认提示必须清楚展示目标并说明默认拒绝。只有明确输入 `y`/`Y` 才能执行；空输入、
+`n`/`N`、EOF 或无效输入视为拒绝。拒绝时：
 
-- 输入：`command`
-- 输出：`stdout`、`stderr`、退出码
-- 行为：有超时控制（默认 60s）
-- 验收：能执行 shell 命令并返回完整输出；超时被终止并返回
+- 不调用底层工具函数，不创建/修改文件，不启动子进程，不发起网络请求；
+- 产生 finalized、包含 `status: "denied"`、tool call id 和拒绝原因的 tool result；
+- 发出 `tool_denied` 事件，让 CLI 能展示结果；
+- Agent Loop 可以把该结果交给模型继续处理，拒绝本身不等于整个 run 失败。
 
-### 5.7 web_fetch
+Ctrl+C/`AbortSignal` 在确认期间不是拒绝，而是 aborted：不调用当前或后续工具，不生成
+denied/tool_denied，也不再请求模型。对于当前 assistant message 中尚未开始的每个 tool
+call，各生成一个 finalized、`status: "aborted"`、`isError: true` 语义的 ToolResult；已
+完成的先前 tool result 保留。Loop 返回 aborted result；Coordinator 按终态规则持久化
+assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，若持久化失败则最终
+只能发 `run_failed(session_error)`。
 
-- 输入：`url`
-- 输出：响应文本（V1 返回原始文本，HTML→Markdown 后续再做）
-- 行为：处理重定向、超时、非 2xx 状态码
-- 验收：能抓取网页并返回内容；错误状态返回清晰错误
+### 6.3 七个工具的 V1 行为
 
-## 6. V1 端到端验收
+#### `read_file`
 
-以下场景跑通即视为 V1 完成：
+- 输入：`path: string`。
+- 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
+  `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接读取默认拒绝。
+- 输出：文本内容、路径和读取字节数；结果超过限制时明确标记截断或失败。
+- 文件不存在、路径是目录、无权限、编码错误等，返回结构化错误 tool result，不崩溃。
 
-1. **问答**：输入「介绍一下这个项目」，agent 能调用 `list_directory` / `read_file` 等工具后作答。
-2. **改代码**：输入「在 `src/index.ts` 里加一个函数」，agent 实际调用 `read_file` + `edit_file` 修改文件。
-3. **查资料**：输入「抓取某个 URL 的内容」，agent 调用 `web_fetch` 返回结果。
-4. **会话恢复**：退出后重新启动，能接着上次对话继续。
+#### `write_file`
+
+- 输入：`path: string`、`content: string`。
+- 经确认后创建或覆盖文件，必要时创建父目录；输出路径和写入字节数。
+- 父目录无法创建、写入失败或 abort 时不把失败报告为成功。覆盖行为必须在确认提示
+  中明显可见。
+
+#### `edit_file`
+
+- 输入：`path: string`、`old_text: string`、`new_text: string`。
+- 经确认后只允许唯一精确匹配并替换一次。
+- 不匹配或匹配多次时在写入前失败，保证不修改文件；输出替换结果和字节数。
+
+#### `list_directory`
+
+- 输入：可选 `path`，缺省为 cwd。
+- 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
+  `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接列出默认拒绝。
+- 输出文件/子目录名称、类型和必要的有限元数据。
+- 默认跳过 `node_modules`、`.git` 等重量级目录；结果受大小限制。
+
+#### `grep`
+
+- 输入：`pattern: string`、可选 `path`，以及可选的有限搜索选项。
+- 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
+  `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接搜索默认拒绝。
+- 输出匹配文件、行号和行内容；使用明确的正则/文本语义，非法 pattern 返回错误。
+- 搜索必须遵守超时、文件数量和输出大小限制，不因单个不可读文件崩溃。
+
+#### `run_command`
+
+- 输入：`command: string`，可选 cwd 不得绕过确认。
+- 经确认后在当前用户权限下启动子进程，返回 stdout、stderr、退出码和是否超时。
+- 已知 provider secret（至少 `DEEPSEEK_API_KEY`）不默认传入子进程环境；命令输出返回
+  前在统一边界按已知 secret 值做替换脱敏。
+- 默认超时 60 秒；超时或 abort 时终止/回收子进程并返回结构化结果。
+- 命令可能读取环境变量或访问网络；项目不把它当作安全沙箱，确认提示必须展示完整
+  command 和 cwd。
+
+#### `web_fetch`
+
+- 输入：`url: string`。
+- 初始 URL 只允许 `http`/`https`，最多自动跟随 5 次重定向；每个 redirect target 都重新
+  校验为 `http`/`https`。
+- 只自动跟随同源重定向（scheme、host、port 均相同）；跨源或协议变化不请求目标，返回
+  包含目标 URL 的结构化结果，要求模型发起新的 `web_fetch` tool call，从而重新经过
+  `y/N` 确认。
+- 经确认后使用 Node `fetch`，返回状态码、响应文本和必要的响应元数据。
+- 非 2xx、非法 URL、网络错误、超时和响应过大都返回清晰错误；V1 不承诺 HTML 转 Markdown。
+- 即使是只读意义上的 HTTP GET，也属于外部网络动作，始终需要确认。
+
+所有工具结果都必须是有限大小的、可序列化的内部结构；原始异常对象、header 中的凭据
+和整个环境对象不得直接传给模型或 session。已知 provider secret 值在 ToolResult、message
+和 session 边界统一替换脱敏；ToolResult 仍可能含未知敏感数据，不能声称未知 secret 已
+被隔离。
+
+## 7. Session 契约
+
+- 默认目录：当前项目内 `.pion/sessions/`；不得默认写入用户 home 目录。
+- 格式：版本化的线性 JSONL。每行是一个带 `version` 和 `type` 的记录；V1 只支持
+  `message` 记录和必要的 session metadata。
+- 追加顺序：`system`/`user`/`assistant`/`tool` 等 finalized messages 按发生顺序追加；
+  不记录 streaming delta、临时确认提示或未完成的 assistant message。
+- 对 assistant tool-call message，必须按因果顺序追加恰好一个对应 finalized ToolResult；
+  `denied` 和 `status: "aborted"`/`isError: true` 都是可持久化的结果。
+- 恢复：读取并校验版本和记录顺序；损坏行、未知版本或非法消息必须报告 session 错误，
+  不能静默丢弃历史。
+- 恢复时校验每个 assistant tool call 与 ToolResult 的一一对应关系；悬空或重复关联都是
+  `session_error`，不得静默加载后发送给 provider。
+- V1 只有线性历史，不支持树、分支、合并或自动 compaction。
+- `pion` 不主动记录 `DEEPSEEK_API_KEY`、完整 `process.env`、认证 header、provider secret
+  或配置快照；已知 provider secret 值在 ToolResult、message 和 session 边界统一替换脱敏，
+  且不把 secret 值写入日志。ToolResult 可能含仓库内容、命令/网页输出及未知敏感数据，
+  因此 session 必须视为本地敏感数据，不能声称未知 secret 已被隔离。
+- `.pion/sessions/` 由项目 `.gitignore` 排除；用户若主动复制或提交它，属于用户的外部
+  决策，不改变 `pion` 的默认行为。
+
+## 8. CLI / REPL 契约
+
+计划中的 CLI 必须支持以下模式；在相应里程碑实现前，不得把它们写成当前可用命令：
+
+| 模式 | 行为 |
+| --- | --- |
+| one-shot | 接收一次 prompt，运行一个 Agent Loop，完成后退出 |
+| REPL | 反复读取用户输入，空行不启动 run，可继续下一次任务 |
+| `continue` | 在当前项目选择/恢复最近的线性 session 后进入 REPL 或执行 prompt |
+| `session` | 显式指定 session 标识/文件进行恢复或查看（具体参数在 M5 固化） |
+| `no-session` | 本次运行不读取或写入 session |
+| `help` | 输出用法、模式和安全提示后退出 |
+
+交互行为：
+
+- active run 时按 Ctrl+C 发送 abort；等待工具、网络或模型响应都必须可取消。
+- idle REPL 时按 Ctrl+C 退出，不把它误报为 active run 的失败。
+- 工具确认在统一边界显示到交互界面，stdout/stderr 混用不得破坏模型文本或 JSONL。
+- stdout 用于用户可消费的结果和正常交互输出；stderr 用于诊断、错误、调试和安全提示。
+- 退出码约定：`0` 成功或 `help`，`1` 当前 run/provider/session/internal 失败，`2` 参数
+  或配置错误，`130` 用户在 active run/进程中断。单次工具失败或用户拒绝由 tool result
+  表示，不自动把仍可继续的 run 改成进程失败。
+
+## 9. 安全、资源和威胁模型
+
+`pion` V1 是 trusted local repository 工具，不是沙箱：
+
+- 工具进程继承启动用户的文件、进程和网络权限。
+- `cwd` 只是默认路径解析上下文，不是安全隔离边界；自动读取/列举/搜索工具会将相对/绝对
+  目标规范化到 cwd，拒绝 cwd 外目标（含 symlink realpath escape），并默认拒绝直接读取/
+  搜索 `.env`、`.env.*`、`.pion/sessions/**`、`.git/**`。这些 deny patterns 必须集中配置
+  并测试，不能被描述为沙箱。
+- `run_command` 可能执行任意 shell 命令，`web_fetch` 可能访问外部网络；用户应只在
+  信任的仓库和环境中运行；它经确认后仍可能绕过文件工具的 workspace/deny 策略。
+- 已知 provider secret（至少 `DEEPSEEK_API_KEY`）不默认传入 `run_command` 子进程环境。
+  `pion` 不主动记录 key/env/header；已知 secret 值在 ToolResult、message 和 session 边界
+  统一替换脱敏，且不把 secret 值写入日志。工具输出若含未知敏感值，V1 不承诺能识别或
+  隔离，session 必须视为本地敏感数据。
+
+所有外部边界都要有可测试的资源控制，初始默认值可在实现时集中配置：
+
+| 边界 | 初始限制 |
+| --- | --- |
+| 单次模型请求 | timeout 60s，可由 abort 提前结束 |
+| 单个命令 | timeout 60s，abort 时回收子进程 |
+| 单次 web 请求 | timeout 30s，限制响应体大小 |
+| 单个 tool result | 默认 64 KiB，超出时截断并标注 |
+| 单个 web response | 默认 1 MiB，超出时终止/报错 |
+| Agent Loop | 默认最多 20 turns |
+
+限制超出必须成为可解释的错误或截断结果；不能静默放宽限制，也不能吞掉 abort。
+
+## 10. 事件与错误契约
+
+事件是 CLI、session 和测试之间的稳定边界，至少包含：
+
+`run_started`、`assistant_delta`、`assistant_message_finalized`、`tool_call_requested`、
+`tool_confirmation_required`、`tool_started`、`tool_finished`、`tool_denied`、
+`run_completed`、`run_aborted`、`run_failed`。
+
+事件必须带 run 标识和必要的 tool call 标识；delta 事件可高频产生但不落盘。事件监听器
+抛错时要由协调器处理，不能让一个 UI listener 破坏工具或 session 的核心状态。
+其中 `run_completed`、`run_failed`、`run_aborted` 只由 Application Coordinator 在持久化
+边界之后各发一次；Agent Loop 只返回内部 `RunResult` 和非终态流事件。
+
+错误至少按以下类别区分：
+
+- `invalid_input`：CLI 参数、URL、pattern 或 tool args 不合法；
+- `provider_error` / `protocol_error`：HTTP、鉴权、SSE 或 wire message 解析失败；
+- `tool_error`：工具执行失败、退出码非零、响应非 2xx 或资源限制；
+- `denied`：用户以 `n`/`N`、空输入、无效输入或 EOF 拒绝，表示无副作用的拒绝；
+- `session_error`：目录、JSONL 版本、记录或读写失败；
+- `aborted`：用户或上层 `AbortSignal` 主动取消；
+- `internal_error`：违反内部不变量或未预期异常。
+
+错误报告应包含可行动的 message、稳定类别和必要的目标信息；已知 provider secret 值
+必须在 ToolResult、message、session 和日志边界统一替换脱敏，不记录 secret 值。原始堆栈
+只进入受控 stderr/debug 输出，不作为模型消息直接透传。ToolResult 可能含未知敏感数据，
+不能声称未知 secret 已被隔离。
+
+## 11. 测试与验收契约
+
+默认使用 Node 内置 `node:test`，不增加非必要生产依赖。测试分层如下：
+
+- 单元测试：SSE/delta parser、消息转换、参数校验、确认门、各工具的错误/限制分支。
+- Agent Loop 集成测试：使用 scripted fake LLM，覆盖无工具、多轮工具、未知工具、拒绝、
+  tool error、maxTurns、确认期 abort 和 abort 后不再请求模型；不需要 API key。
+- 多工具 abort 回归：第 1 个 tool 完成，第 2 个在确认时 abort，第 3 个未启动；断言第
+  2/3 个无副作用、无 denied/tool_denied，各有 finalized aborted ToolResult（`isError`），
+  无后续模型请求；session 因果顺序完整且可恢复。
+- session 测试：使用临时目录，验证版本化 JSONL、只保存 finalized messages、恢复、坏行
+  和敏感字段边界；断言 assistant tool-call 与 ToolResult 一一对应，悬空/重复记录为
+  `session_error`；断言已知 provider secret 被过滤/脱敏，也断言未知 secret 不被声称为已隔离。
+- CLI 测试：使用可控 stdin/stdout/stderr，验证模式、Ctrl+C 和退出码。
+- 文件工具测试：使用临时目录覆盖 cwd 外路径、symlink realpath escape，以及 `.env`、
+  `.env.*`、`.pion/sessions/**`、`.git/**` deny patterns。
+- web_fetch 测试：使用本地 HTTP server 覆盖同源重定向成功、循环/超过 5 次停止、跨源
+  停止且未请求目标，不依赖公网。
+- live smoke：仅在显式设置 key/开关时运行，不能成为默认 `check` 的必要条件。
+
+V1 端到端验收至少包括：
+
+1. 问答：模型通过 `list_directory`/`read_file` 获取项目上下文后回答；只读工具无需确认。
+2. 改代码：模型提出 `read_file` + `edit_file`；界面显示目标并要求 y/N，输入 `n` 后文件
+   不变且产生 denied result，输入 `y` 后才修改。
+3. 执行命令：`run_command` 确认提示展示 command/cwd；超时和非零退出码可解释返回。
+4. 查资料：`web_fetch` 明确显示 URL 并要求确认；本地/ live smoke 能验证成功、同源重定向、
+   跨源/协议变化停止、非 2xx、超时和过大响应。
+5. 会话恢复：退出再启动后能恢复线性历史；streaming delta 不在文件中，pion 不主动记录
+   key/env/header，已知 secret 被脱敏；ToolResult 可能有未知敏感数据，session 仍视为本地
+   敏感数据。
+6. 中断：active run 的 Ctrl+C 可取消模型/工具；确认期 abort 不产生 denied/tool_denied，
+   不执行当前/后续工具、不再请求模型，并为尚未开始的 tool calls 生成 finalized aborted
+   ToolResult；Coordinator 持久化 assistant tool-call message 及结果后只发 run_aborted，
+   存储失败则只发 run_failed；idle REPL 的 Ctrl+C 正常退出。
+
+## 12. 要求追踪矩阵
+
+每个 V1 规格要求必须能追溯到计划里程碑和验收：
+
+| ID | 规格要求 | 计划里程碑 | 主要验收 |
+| --- | --- | --- | --- |
+| S-01 | 项目定位、研究基线、技术约束 | M0、M7 | 文档审阅；能说明与 Pi 的边界 |
+| S-02 | 小型 LLM port、DeepSeek adapter、wire 分离 | M1 | fake/provider parser 测试；live smoke opt-in |
+| S-03 | Agent Loop、finalized message、maxTurns、串行工具 | M2 | scripted fake LLM 多轮测试 |
+| S-04 | 七个工具的输入/输出/错误行为 | M3 | 每工具单测和端到端任务 |
+| S-05 | 统一确认门、y/N、默认拒绝、denied 无副作用 | M2、M3、M6 | 拒绝前后文件/进程/网络断言 |
+| S-06 | timeout、abort、size limits、错误分类 | M2、M3、M6 | abort/超时/大结果测试 |
+| S-07 | `.pion/sessions/`、版本化线性 JSONL、finalized-only、不主动记录 key/env、已知 secret 脱敏 | M4、M6 | 临时目录 session 测试、已知 secret 过滤和未知敏感数据边界 |
+| S-08 | one-shot、REPL、continue/session/no-session/help、I/O/退出码 | M5、M6 | CLI stdin/stdout/stderr/exit code 测试 |
+| S-09 | trusted local repository、非沙箱威胁模型 | M3、M6 | 文档审阅；确认和限制行为验收 |
+| S-10 | node:test、fake LLM、临时目录、本地 HTTP、live smoke | M1–M6 | 默认检查无 key/公网依赖，live 明确 opt-in |
+| S-11 | V1 non-goals 与 VNext 边界 | M0、M7 | 里程碑 review 不引入未批准能力 |
+| S-12 | 已知 secret 脱敏、run_command 环境、文件工具 workspace/deny 策略 | M2、M3、M4、M6 | secret 过滤、未知 secret 不作隔离承诺、路径/symlink/deny 测试 |
+| S-13 | RunResult、Coordinator 唯一终态、completed/failed/aborted 持久化顺序及 tool-call/result 一一对应 invariant | M2、M4、M5、M6 | 终态唯一性、存储失败降级、原 loop outcome 诊断、悬空/重复 load 失败测试 |
+| S-14 | 确认期 n/N/空/无效/EOF 与 abort 的不同终态及多工具协议闭合 | M2、M4、M5、M6 | denied 可继续；abort 无 denied/tool_denied、无副作用/后续模型请求；尚未开始 calls 各有 aborted ToolResult，session 因果可恢复 |
+| S-15 | provider ToolSpec 与 Registry ToolDefinition 分层 | M1、M2 | LLM 只收到 readonly ToolSpec，执行函数不跨 port 边界 |
+| S-16 | web_fetch http/https、5 次同源重定向和跨源/协议停止 | M3、M6 | 本地 HTTP 同源、循环/超限、跨源未请求目标测试 |
+
+当实现、测试或用户决定改变其中一项时，必须同时更新本表、对应规格和 `PLAN.md`，再
+开始下一阶段。

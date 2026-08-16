@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 // 类型别名：只存在于编译期，运行前会被 Node 剥掉。
 type PackageInfo = {
   name: string;
+  displayName: string;
   version: string;
 };
 
@@ -21,7 +22,7 @@ function greet(name: string): string {
 }
 
 console.log(greet("agent learner"));
-console.log(`project: ${pkg.name}@${pkg.version}`);
+console.log(`project: ${pkg.displayName}@${pkg.version}`);
 
 // process.env 是 Node 读取环境变量的入口；这里只判断存在与否，不打印真实 key。
 console.log(`DEEPSEEK_API_KEY ${process.env.DEEPSEEK_API_KEY ? "is set" : "is NOT set"}`);

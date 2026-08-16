@@ -1,4 +1,4 @@
-# pion 分阶段实施与学习计划（PLAN）
+# Pion 分阶段实施与学习计划（PLAN）
 
 本文档回答「怎么做、按什么顺序」。它把
 [`docs/SPEC.md`](SPEC.md) 的行为契约拆成 M0–M7 八个里程碑，并为每个里程碑规定概念、
@@ -521,8 +521,8 @@ AgentMessage、LLM Port、Tool Registry、RunEvent、Session Store 和安全模�
 
 ### 交付物
 
-- 一份对照笔记（可作为后续独立文档），记录 Pi 与 `pion` 的边界/差异；
-- 至少一个差异的因果解释：它解决了什么问题，`pion` 当前为何暂不需要；
+- 一份对照笔记（可作为后续独立文档），记录 Pi 与 Pion 的边界/差异；
+- 至少一个差异的因果解释：它解决了什么问题，Pion 当前为何暂不需要；
 - VNext 候选的优先级、风险、迁移点和独立验收草案；
 - 若要贡献上游，先形成单独 proposal，不在本阶段直接修改公共 API 或引入大 refactor。
 
@@ -540,7 +540,7 @@ AgentMessage、LLM Port、Tool Registry、RunEvent、Session Store 和安全模�
 
 ### 手动验收
 
-- 能画出 Pi 与 `pion` 的 agent loop/adapter/session 对照；
+- 能画出 Pi 与 Pion 的 agent loop/adapter/session 对照；
 - 能解释至少一个 Pi 的复杂机制为何解决了更大的产品问题；
 - 能从候选中选出下一步 MVP，并说明不会破坏现有 finalized message、确认和 session 契约。
 

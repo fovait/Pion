@@ -1,19 +1,23 @@
-# pion
+# Pion
 
-`pion` 是一个用 TypeScript + Node.js 从零实现的、面向本地项目的学习型 coding agent。
+Pion 是一个用 TypeScript + Node.js 从零实现的、面向本地项目的学习型 coding agent。
 它以 Pi Agent Harness 的核心思想为研究原型，通过逐步实现模型调用、工具调用、Agent
 Loop、会话和 CLI，学习 agent 开发以及 TypeScript / Node.js 工程实践。
 
-`pion` 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，而是让每一个抽象都能在
+Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，而是让每一个抽象都能在
 一份小而可运行的代码中被解释、测试和修改。
+
+项目品牌使用 `Pion`，而技术标识保留小写：npm package 名和未来 CLI 命令是 `pion`，
+项目内 session 目录是 `.pion/sessions/`，目标目录树根也记作 `pion/`。这样可以同时与
+远程仓库的品牌大小写保持一致，并遵循 npm 和命令行的命名约定。
 
 ## 研究原型
 
 研究基线是当前的 [`earendil-works/pi`](https://github.com/earendil-works/pi) 仓库。
 阅读 Agent Loop 时优先参考其
 [`packages/agent/src/agent-loop.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)，
-再把其中值得学习的边界和事件流，按 `pion` 的学习目标重新实现。Pi 的实现细节会随版本
-变化；本项目只借鉴机制和设计问题，不把 Pi 的 API 当作 `pion` 的公共 API。
+再把其中值得学习的边界和事件流，按 Pion 的学习目标重新实现。Pi 的实现细节会随版本
+变化；本项目只借鉴机制和设计问题，不把 Pi 的 API 当作 Pion 的公共 API。
 
 ## 当前真实状态
 
@@ -46,7 +50,7 @@ V1 面向可信的本地仓库，单进程、单用户、单 DeepSeek provider�
   已由 `.gitignore` 排除。
 - 每个被持久化的 finalized assistant tool call 必须恰有一个对应 finalized ToolResult；
   session 加载时校验悬空/重复关联并报告错误。
-- `pion` 不主动记录 API key、完整环境变量快照、认证 header 或 provider secret；但
+- Pion 不主动记录 API key、完整环境变量快照、认证 header 或 provider secret；但
   `ToolResult` 可能含仓库内容、命令/网页输出及未知敏感数据，因此 `.pion/sessions/`
   必须视为本地敏感数据。
 - 已知的 provider secret（至少 `DEEPSEEK_API_KEY`）不默认传入 `run_command` 子进程环境；

@@ -1,20 +1,20 @@
-# pion 功能规格说明（SPEC）
+# Pion 功能规格说明（SPEC）
 
-本文档回答「做什么」：定义 `pion` V1 的用户可见行为、模块契约、边界和验收标准。
+本文档回答「做什么」：定义 Pion V1 的用户可见行为、模块契约、边界和验收标准。
 它不描述每个模块为什么这样拆分；设计理由和依赖方向见
 [`docs/ARCHITECTURE.md`](ARCHITECTURE.md)，实施顺序和学习任务见
 [`docs/PLAN.md`](PLAN.md)。
 
 ## 1. 项目定位与研究基线
 
-`pion` 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个人 coding agent，
+Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个人 coding agent，
 在可运行的 MVP 上逐层学习模型协议、工具调用、Agent Loop、会话和 CLI。
 
 研究原型是当前的 [`earendil-works/pi`](https://github.com/earendil-works/pi)；Agent Loop
 的阅读入口是其
 [`packages/agent/src/agent-loop.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)。
 这里的「参考」表示研究机制、边界和演进问题，不表示要复刻 Pi 的全部功能、代码组织或
-公共 API。`pion` 的实现以本项目的学习目标和本规格为准。
+公共 API。Pion 的实现以本项目的学习目标和本规格为准。
 
 ## 2. 当前状态与 V1 边界
 
@@ -49,7 +49,8 @@ follow-up 队列、session 树/分支、自动 compaction、retry/backoff、exte
 
 ## 3. 全局技术和运行约束
 
-- 项目名和 CLI 命令：`pion`。
+- 项目品牌名：Pion。
+- npm package 名 / CLI 命令：`pion`。
 - TypeScript 由 Node 原生运行，仅使用 erasable syntax；不使用 `enum`、`namespace`、
   参数属性等需要额外运行时转换的语法。
 - ESM；`package.json` 使用 `"type": "module"`，本地导入使用显式 `.ts` 扩展名。
@@ -287,12 +288,12 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 - 恢复时校验每个 assistant tool call 与 ToolResult 的一一对应关系；悬空或重复关联都是
   `session_error`，不得静默加载后发送给 provider。
 - V1 只有线性历史，不支持树、分支、合并或自动 compaction。
-- `pion` 不主动记录 `DEEPSEEK_API_KEY`、完整 `process.env`、认证 header、provider secret
+- Pion 不主动记录 `DEEPSEEK_API_KEY`、完整 `process.env`、认证 header、provider secret
   或配置快照；已知 provider secret 值在 ToolResult、message 和 session 边界统一替换脱敏，
   且不把 secret 值写入日志。ToolResult 可能含仓库内容、命令/网页输出及未知敏感数据，
   因此 session 必须视为本地敏感数据，不能声称未知 secret 已被隔离。
 - `.pion/sessions/` 由项目 `.gitignore` 排除；用户若主动复制或提交它，属于用户的外部
-  决策，不改变 `pion` 的默认行为。
+  决策，不改变 Pion 的默认行为。
 
 ## 8. CLI / REPL 契约
 
@@ -319,7 +320,7 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 ## 9. 安全、资源和威胁模型
 
-`pion` V1 是 trusted local repository 工具，不是沙箱：
+Pion V1 是 trusted local repository 工具，不是沙箱：
 
 - 工具进程继承启动用户的文件、进程和网络权限。
 - `cwd` 只是默认路径解析上下文，不是安全隔离边界；自动读取/列举/搜索工具会将相对/绝对
@@ -329,7 +330,7 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 - `run_command` 可能执行任意 shell 命令，`web_fetch` 可能访问外部网络；用户应只在
   信任的仓库和环境中运行；它经确认后仍可能绕过文件工具的 workspace/deny 策略。
 - 已知 provider secret（至少 `DEEPSEEK_API_KEY`）不默认传入 `run_command` 子进程环境。
-  `pion` 不主动记录 key/env/header；已知 secret 值在 ToolResult、message 和 session 边界
+  Pion 不主动记录 key/env/header；已知 secret 值在 ToolResult、message 和 session 边界
   统一替换脱敏，且不把 secret 值写入日志。工具输出若含未知敏感值，V1 不承诺能识别或
   隔离，session 必须视为本地敏感数据。
 
@@ -402,7 +403,7 @@ V1 端到端验收至少包括：
 3. 执行命令：`run_command` 确认提示展示 command/cwd；超时和非零退出码可解释返回。
 4. 查资料：`web_fetch` 明确显示 URL 并要求确认；本地/ live smoke 能验证成功、同源重定向、
    跨源/协议变化停止、非 2xx、超时和过大响应。
-5. 会话恢复：退出再启动后能恢复线性历史；streaming delta 不在文件中，pion 不主动记录
+5. 会话恢复：退出再启动后能恢复线性历史；streaming delta 不在文件中，Pion 不主动记录
    key/env/header，已知 secret 被脱敏；ToolResult 可能有未知敏感数据，session 仍视为本地
    敏感数据。
 6. 中断：active run 的 Ctrl+C 可取消模型/工具；确认期 abort 不产生 denied/tool_denied，

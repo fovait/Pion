@@ -1,4 +1,4 @@
-# pion 架构手册（ARCHITECTURE）
+# Pion 架构手册（ARCHITECTURE）
 
 本文档回答「为什么这样拆分、运行时如何协作」。它描述目标 V1 的模块边界和数据流，
 不把尚未实现的模块写成当前能力。行为、错误和验收以
@@ -6,7 +6,7 @@
 
 ## 1. 设计目标与取舍
 
-`pion` 要同时满足两个目标：
+Pion 要同时满足两个目标：
 
 1. 能在可信的本地项目中完成一个小而完整的 coding-agent 闭环；
 2. 每个关键抽象都能对应一个 TypeScript / Node.js 学习点，并且可以用 fake LLM 和临时
@@ -18,7 +18,7 @@
 
 参考实现是 [`earendil-works/pi`](https://github.com/earendil-works/pi)，重点研究其
 [`agent-loop.ts`](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
-以及 agent、provider、coding-agent 和 UI 之间的职责分离。`pion` 只借鉴设计问题和
+以及 agent、provider、coding-agent 和 UI 之间的职责分离。Pion 只借鉴设计问题和
 机制，不复刻实现，也不兼容 Pi 的公共 API。
 
 ## 2. 系统总览

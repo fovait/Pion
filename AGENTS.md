@@ -2,7 +2,7 @@
 
 本项目是一个学习型项目：用 TypeScript + Node.js 从零实现一个定制化 coding agent，
 参考 [`earendil-works/pi`](https://github.com/earendil-works/pi) 的核心机制，但不复刻完整
-Pi，也不把 Pi 的公共 API 当作 `pion` 的 API。
+Pi，也不把 Pi 的公共 API 当作 Pion 的 API。
 
 本文件保存长期协作和教学规则；V1 的「做什么」见 [`docs/SPEC.md`](docs/SPEC.md)，模块
 边界见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，分阶段任务见
@@ -27,7 +27,8 @@ Pi，也不把 Pi 的公共 API 当作 `pion` 的 API。
 
 ## 2. 技术决策（已定）
 
-- 项目名 / CLI 命令：`pion`。
+- 项目品牌名：Pion。
+- npm package 名 / CLI 命令：`pion`。
 - 语言：TypeScript，由 Node 原生运行；只使用 erasable syntax，不用 `enum`、`namespace`
   或参数属性。
 - 模块：ESM（`package.json` 中为 `"type": "module"`），本地导入使用显式 `.ts` 扩展名。

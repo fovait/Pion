@@ -1,5 +1,6 @@
 {
   "name": "pion",
+  "displayName": "Pion",
   "version": "0.1.0",
   "private": true,
   "type": "module",

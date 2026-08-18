@@ -21,15 +21,19 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库仍处于阶段 0 的脚手架状态：
+当前仓库已进入并完成 M1 的实现验证：
 
 - `src/index.ts` 只读取 `package.json`、展示基础 Node/TypeScript 行为，并判断
-  `DEEPSEEK_API_KEY` 是否存在。
-- 尚未实现真实的 DeepSeek 请求、流式解析、Agent Loop、工具调用、确认门、会话恢复或
-  交互式 coding agent。
+  `DEEPSEEK_API_KEY` 是否存在；它仍是 M0 诊断入口，不是正式 CLI。
+- 已实现 provider-independent 的内部消息、`LLMPort`、`LLMEvent` 和只含 provider 元数据的
+  `ToolSpec`，以及真实 DeepSeek Chat Completions adapter。
+- 已实现 SSE 分帧、文本与 tool-call delta、usage、`[DONE]`、HTTP/协议错误、timeout、
+  abort 和原始响应字节上限；默认离线测试不读取 `.env`、不需要 key 或公网。
+- `npm run smoke:deepseek` 是 M1 的显式教学入口，能加载项目内 `.env` 做真实文本流；
+  `--tool` 只观察模型提出的无副作用 tool call，不执行函数。
+- 尚未实现 Agent Loop、工具执行、确认门、会话恢复、正式 one-shot CLI 或交互式 REPL。
 - 目前没有可用的七个 coding 工具，也不能把 `V1` 宣称为已完成。
-- 已有的 `npm run start` 和 `npm run check` 是脚手架检查；后续里程碑会逐步增加自动化
-  测试。
+- `npm run check` 已包含 TypeScript 静态检查、SSE/wire 单元测试和本地 HTTP 集成测试。
 
 因此，本文档中的 V1 是目标规格和验收标准，不是当前功能清单。每完成一个里程碑，都会
 先验证，再由用户明确继续下一阶段。
@@ -68,7 +72,7 @@ V1 面向可信的本地仓库，单进程、单用户、单 DeepSeek provider�
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，分阶段路线见
 [`docs/PLAN.md`](docs/PLAN.md)。
 
-## 快速开始（当前脚手架）
+## 快速开始（M1）
 
 需要 Node.js `>=22.19.0`。在项目根目录执行：
 
@@ -78,9 +82,17 @@ npm run check
 npm run start
 ```
 
-当前脚手架不会调用 DeepSeek；即使设置了 `DEEPSEEK_API_KEY`，也只会显示是否设置，
-不会打印 key。真实模型调用会在后续里程碑中实现，key 始终通过环境变量提供；上面的
-已知 secret 脱敏和 ToolResult/session 敏感数据策略会在对应里程碑实现和测试。
+`npm run start` 仍只运行脚手架诊断。要显式验证真实 DeepSeek 流，请把
+`.env.example` 复制为项目内 `.env` 并填写 `DEEPSEEK_API_KEY`，然后运行：
+
+```bash
+npm run smoke:deepseek -- "请用一句简短中文确认连接成功"
+npm run smoke:deepseek -- --tool
+```
+
+`.env` 已被 Git 忽略；smoke 只输出模型文本、usage、finish reason 和不执行的 tool-call
+结构，不打印 key、认证 header 或完整请求。第二条命令不会执行工具。正式 CLI、工具确认、
+全局 secret 脱敏和 ToolResult/session 敏感数据边界会在对应里程碑实现。
 
 ## 学习方式
 

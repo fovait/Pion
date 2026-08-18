@@ -20,11 +20,14 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库是阶段 0 的 Node + TypeScript 脚手架：`src/index.ts` 只读取
-`package.json`、展示基础语言/运行时行为，并判断 `DEEPSEEK_API_KEY` 是否设置。真实的
-DeepSeek 请求、流式响应解析、Agent Loop、工具、确认、session 和 REPL 尚未实现。
+当前仓库已实现并验证 M1：provider-independent 的文本型 `AgentMessage`、`LLMPort`、
+`LLMEvent`、provider-facing `ToolSpec`，以及 DeepSeek Chat Completions adapter。adapter
+支持真实 SSE 文本流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/
+协议错误和响应字节上限。`npm run check` 默认只运行静态检查与离线 `node:test`；显式的
+`npm run smoke:deepseek` 才加载项目 `.env` 并访问真实 provider。
 
-`npm run start` 与 `npm run check` 目前只验证脚手架；不能据此宣称 V1 已经可用。
+`src/index.ts` 仍是 M0 诊断入口。Agent Loop、工具执行与确认、session、正式 one-shot CLI
+和 REPL 尚未实现，因此不能据此宣称 V1 已经可用。
 
 ### 2.2 V1 目标
 
@@ -339,6 +342,7 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
 | 边界 | 初始限制 |
 | --- | --- |
 | 单次模型请求 | timeout 60s，可由 abort 提前结束 |
+| 单次模型流响应 | 默认 1 MiB 原始网络字节，超出时取消 reader 并报错 |
 | 单个命令 | timeout 60s，abort 时回收子进程 |
 | 单次 web 请求 | timeout 30s，限制响应体大小 |
 | 单个 tool result | 默认 64 KiB，超出时截断并标注 |
@@ -364,6 +368,8 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
 
 - `invalid_input`：CLI 参数、URL、pattern 或 tool args 不合法；
 - `provider_error` / `protocol_error`：HTTP、鉴权、SSE 或 wire message 解析失败；
+- `timeout`：adapter 自身的模型请求 deadline 到期；
+- `response_too_large`：provider 响应超过配置的原始字节上限；
 - `tool_error`：工具执行失败、退出码非零、响应非 2xx 或资源限制；
 - `denied`：用户以 `n`/`N`、空输入、无效输入或 EOF 拒绝，表示无副作用的拒绝；
 - `session_error`：目录、JSONL 版本、记录或读写失败；
@@ -393,7 +399,8 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
   `.env.*`、`.pion/sessions/**`、`.git/**` deny patterns。
 - web_fetch 测试：使用本地 HTTP server 覆盖同源重定向成功、循环/超过 5 次停止、跨源
   停止且未请求目标，不依赖公网。
-- live smoke：仅在显式设置 key/开关时运行，不能成为默认 `check` 的必要条件。
+- live smoke：仅通过 `npm run smoke:deepseek` 显式运行并加载项目 `.env`，不能成为默认
+  `check` 的必要条件；`--tool` 只验证 tool-call wire 结构，不执行工具。
 
 V1 端到端验收至少包括：
 
@@ -422,7 +429,7 @@ V1 端到端验收至少包括：
 | S-03 | Agent Loop、finalized message、maxTurns、串行工具 | M2 | scripted fake LLM 多轮测试 |
 | S-04 | 七个工具的输入/输出/错误行为 | M3 | 每工具单测和端到端任务 |
 | S-05 | 统一确认门、y/N、默认拒绝、denied 无副作用 | M2、M3、M6 | 拒绝前后文件/进程/网络断言 |
-| S-06 | timeout、abort、size limits、错误分类 | M2、M3、M6 | abort/超时/大结果测试 |
+| S-06 | timeout、abort、size limits、错误分类 | M1、M2、M3、M6 | abort/超时/大结果测试 |
 | S-07 | `.pion/sessions/`、版本化线性 JSONL、finalized-only、不主动记录 key/env、已知 secret 脱敏 | M4、M6 | 临时目录 session 测试、已知 secret 过滤和未知敏感数据边界 |
 | S-08 | one-shot、REPL、continue/session/no-session/help、I/O/退出码 | M5、M6 | CLI stdin/stdout/stderr/exit code 测试 |
 | S-09 | trusted local repository、非沙箱威胁模型 | M3、M6 | 文档审阅；确认和限制行为验收 |

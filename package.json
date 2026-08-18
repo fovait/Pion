@@ -10,7 +10,10 @@
   "scripts": {
     "start": "node src/index.ts",
     "dev": "node --watch src/index.ts",
-    "check": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/unit/*.test.ts test/integration/*.test.ts",
+    "check": "npm run typecheck && npm test",
+    "smoke:deepseek": "node --env-file-if-exists=.env src/smoke/deepseek.ts"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

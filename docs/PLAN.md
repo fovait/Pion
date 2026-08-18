@@ -157,13 +157,47 @@ M1。退出前暂停，等待用户明确继续。
 必须在 M1 实现记录中填写以下 preflight 记录，未填写日期和结论不得开始编码：
 
 ```text
-核对日期：YYYY-MM-DD（填写实际核对日）
-核对结论：base URL/endpoint、模型、streaming/SSE、tool calls 字段的当前结论
+核对日期：2026-08-17
+核对结论：当前 OpenAI-compatible base URL 为 https://api.deepseek.com，Chat
+Completions endpoint 为 POST /chat/completions。官方 API 当前列出的模型为
+deepseek-v4-flash 和 deepseek-v4-pro；模型名只作为 adapter 的集中默认配置，仍允许
+通过 DEEPSEEK_MODEL 覆盖，不固化到 AgentMessage 或 LLMPort。stream=true 返回
+text/event-stream 的 data-only SSE，事件 JSON 使用 choices[0].delta.content、
+choices[0].finish_reason 等字段，以 data: [DONE] 结束；stream_options.include_usage=true
+会在 [DONE] 前发送 choices=[] 的 usage chunk。tool calls 使用 tools[].type=function
+及 function.name/description/parameters；非流式最终 tool call 的 id、function.name 和
+function.arguments 有官方定义。当前官方页面没有完整列出流式 tool-call fragment，M1
+对 delta.tool_calls[] 的 index/id/function.name/function.arguments 采用
+OpenAI-compatible 形状作为待 live smoke 验证的推断，不把它写成已确认事实。本 M1 明确
+设置 thinking.type=disabled，避免把 reasoning_content 当作普通回答；tool-call 增量仍按
+adapter 内的推断形状解析并转换为内部事件。
+官方文档注明 beta 的 strict tool schema 和 chat-prefix 等能力使用 beta base URL；本阶段
+不使用这些 beta 字段。
 官方链接：
 - https://api-docs.deepseek.com/api/create-chat-completion/
 - https://api-docs.deepseek.com/api/list-models/
 - https://api-docs.deepseek.com/guides/tool_calls/
 ```
+
+### M1 实现与验证记录
+
+实现验证日期：2026-08-18。
+
+- 已实现内部文本消息、`LLMPort`/`LLMEvent`、readonly `ToolSpec`、provider-neutral SSE
+  framing、DeepSeek request/wire adapter、usage、tool-call fragment 组装、HTTP/协议错误、
+  timeout、caller abort、reader cleanup 和 1 MiB 原始响应字节上限。
+- `npm run check` 使用 Node 原生 TypeScript 与 `node:test`，默认不加载 `.env`、不访问公网；
+  当前 52 个离线测试通过，其中 9 个通过本地 HTTP server 验证真实 Node `fetch`/SSE、
+  abort、timeout、响应上限与连接清理。
+- 显式文本 live smoke 成功：收到非空文本 delta、usage（37 total tokens）、唯一 `done`，
+  `finish_reason=stop`。
+- 显式 `--tool` live smoke 成功：真实 provider 返回 `finish_reason=tool_calls`，adapter 组装
+  出 `get_version {}`；runner 只观察结构，未执行函数。该结果为单工具调用提供 live
+  evidence，不把多工具或未来版本的所有 fragment 行为视为永久契约。
+- smoke 输出与测试产物未包含 API key、Authorization header 或完整请求，也未创建 session。
+
+M1 的实现与自动/live 验证已经完成；退出阶段前仍需完成代码 review、学习回顾，并等待
+用户明确决定是否进入 M2。
 
 ### 概念
 

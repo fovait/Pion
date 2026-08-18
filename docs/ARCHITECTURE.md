@@ -134,10 +134,14 @@ completed (internal RunResult)
 
 ### 3.4 LLM Port 与 DeepSeek Adapter
 
-Port 是内部最小接口，概念上只需要：
+Port 是内部最小接口，M1 使用单个只读请求对象：
 
 ```text
-stream(messages: AgentMessage[], tools: readonly ToolSpec[], signal): AsyncIterable<LLMEvent>
+stream({
+  messages: readonly AgentMessage[],
+  tools: readonly ToolSpec[],
+  signal?: AbortSignal
+}): AsyncIterable<LLMEvent>
 ```
 
 其中 `LLMEvent` 至少能表达文本 delta、tool-call delta、usage（如 provider 提供）和
@@ -157,6 +161,12 @@ DeepSeek Adapter 负责：
 - 将 provider 错误和协议错误转成内部错误；
 - 响应 `AbortSignal`、timeout 和 body size limit。
 
+M1 adapter 集中配置 `https://api.deepseek.com`、`POST /chat/completions`、默认模型
+`deepseek-v4-flash`（可由 `DEEPSEEK_MODEL` 覆盖）、60s timeout 和 1 MiB 原始响应字节
+上限。请求显式设置 `stream=true`、usage 和 `thinking.type=disabled`；SSE framing 与
+DeepSeek JSON narrowing 分开，成功流必须收到 `[DONE]`。调用方 abort 和内部 timeout
+分别分类，都会主动取消 response reader，不依赖底层 stream 自行结束。
+
 开始 M1 实现前必须进行一次 DeepSeek 官方文档 preflight，并在 M1 实现记录中记录实际
 核对日期、结论和链接：
 
@@ -165,8 +175,10 @@ DeepSeek Adapter 负责：
 - [Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)
 
 preflight 至少核对 base URL/endpoint、当前可用模型名、Chat Completions streaming/SSE
-和 tool calls/function calling 字段。当前模型名不能永久固化为架构常量，应在 adapter
-配置中集中管理，并以 M1 实际核对结果为准；provider 协议变更时重新核对并同步文档。
+和 tool calls/function calling 字段。2026-08-18 的 live smoke 已验证文本流和一个单工具
+调用可按当前 adapter 形状解析；这不能证明未来协议或多 tool-call 的所有分片方式都不变。
+当前模型名不能永久固化为架构常量，应在 adapter 配置中集中管理，并以 M1 实际核对结果
+为准；provider 协议变更时重新核对并同步文档。
 
 这样做的学习价值是把「通用 agent 语义」和「一个 provider 的协议」分开。未来增加
 provider 时应新增 adapter，而不是让 Agent Loop 出现 provider 分支。
@@ -370,9 +382,9 @@ active run 的 abort 不得启动后续 tool call；正在执行的 fetch、子�
   calls 各有 finalized aborted/isError ToolResult，不再请求模型；
 - CLI 负责把错误类别映射到 stderr 和退出码。
 
-每个外部资源都有 timeout 和 size limit。初始默认值见 SPEC：模型/命令 60s、web 30s、
-tool result 64 KiB、web response 1 MiB、loop 20 turns。限制集中配置，不能由单个工具
-绕过。
+每个外部资源都有 timeout 和 size limit。初始默认值见 SPEC：模型/命令 60s、模型流和
+web response 1 MiB、web 30s、tool result 64 KiB、loop 20 turns。限制集中配置，不能由
+单个工具绕过。
 
 ## 8. 测试架构
 

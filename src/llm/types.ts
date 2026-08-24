@@ -1,4 +1,4 @@
-import type { AgentMessage } from "../agent/messages.ts";
+import type { AgentMessage, ToolCall } from "../agent/messages.ts";
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -46,14 +46,7 @@ export interface UsageEvent {
 export interface StreamDoneEvent {
   readonly type: "done";
   readonly finishReason: string | null;
-  readonly toolCalls: readonly LLMToolCall[];
-}
-
-export interface LLMToolCall {
-  readonly id: string;
-  readonly name: string;
-  /** Kept as text until M2 parses it as unknown and validates it. */
-  readonly argumentsJson: string;
+  readonly toolCalls: readonly ToolCall[];
 }
 
 export type LLMEvent =

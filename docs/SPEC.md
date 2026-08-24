@@ -20,14 +20,29 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库已实现并验证 M1：provider-independent 的文本型 `AgentMessage`、`LLMPort`、
-`LLMEvent`、provider-facing `ToolSpec`，以及 DeepSeek Chat Completions adapter。adapter
-支持真实 SSE 文本流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/
-协议错误和响应字节上限。`npm run check` 默认只运行静态检查与离线 `node:test`；显式的
-`npm run smoke:deepseek` 才加载项目 `.env` 并访问真实 provider。
+当前仓库已实现并验证 M2 的核心运行时：provider-independent 的内部消息、`LLMPort`、
+`LLMEvent`、provider-facing `ToolSpec`、DeepSeek Chat Completions adapter、串行 Agent
+Loop、统一 Tool Registry、known-secret 脱敏和最小 `read_file`。生产 `read_file` 默认有
+256 KiB 的有限读取上限，并以 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取前拒绝 FIFO
+等非普通文件；adapter 支持真实 SSE 文本
+流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/协议错误和响应字节
+上限；Agent Loop 支持多轮 continuation、未知工具/坏参数/工具错误作为模型可见结果、
+`maxTurns`、确认期 abort 和 finalized tool-result 闭合。
 
-`src/index.ts` 仍是 M0 诊断入口。Agent Loop、工具执行与确认、session、正式 one-shot CLI
-和 REPL 尚未实现，因此不能据此宣称 V1 已经可用。
+DeepSeek continuation 在 adapter 边界把 finalized assistant tool calls 和 tool results 映射
+为 provider wire message，并继续显式设置 `thinking.type=disabled`；streaming tool-call
+delta 的具体分片形状仍是 OpenAI-compatible 推断，不能当作 provider 永久承诺。
+
+M2 的 offline `npm run check` 验证记录为 117 个测试全部通过；默认检查不读取 `.env`、
+不需要 key 或公网。真实 provider smoke 也已完成：2026-08-24 经明确外发授权由父 Agent
+运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name
+为 `pion`、version 为 `0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek
+continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.json"`，不能把结果扩大解释
+为其他工具已验证。M2 的实现、自动验证和 live 验证已完成；最终 commit 与学习回顾由父 Agent
+完成，M3 尚未开始。
+
+`src/index.ts` 仍是 M0 诊断入口。M2 当前只注册 `read_file`；其余六个 coding 工具、session、
+正式 one-shot CLI 和 REPL 尚未实现，因此不能据此宣称 V1 已经可用。
 
 ### 2.2 V1 目标
 
@@ -178,11 +193,23 @@ Session invariant：每个被持久化的 finalized assistant tool-call message�
 ### 6.2 Tool Registry 与统一执行边界
 
 provider-facing `ToolSpec` 仅包含 `name`、`description` 和 `parameters` JSON Schema。
-Registry-owned `ToolDefinition` 组合/扩展 `ToolSpec`，另含确认策略、`execute` 函数和
-结果大小限制。LLM Port 只接收 readonly `ToolSpec[]`，永远不持有执行函数。M1 只定义和
-传递 `ToolSpec`（纯文本对话可以传 `[]`）；M2 才定义 `ToolDefinition`、Registry 和执行
-路径。来自模型的参数先作为 `unknown` 接收，再运行时校验；不能只依赖 TypeScript 类型
-断言。
+Registry-owned `ToolDefinition` 组合/扩展 `ToolSpec`，另含必填的确认策略、`execute` 函数和
+结果大小限制。每个 definition 必须显式声明 `confirmation: { type: "never" }` 或
+`{ type: "always", describeTarget }`；Registry 注册时严格做运行时校验，缺失、非法 type、
+多余字段或缺失 `describeTarget` 都 fail-closed 并拒绝注册，不使用隐式默认值。当前
+`read_file` 明确声明 `confirmation: { type: "never" }`。LLM Port 只接收 readonly `ToolSpec[]`，永远不持有执行函数。M1 只定义和
+传递 `ToolSpec`；M2 已定义 `ToolDefinition`、Registry 和执行路径。来自模型的参数先作为
+`unknown` 接收，再运行时校验；不能只依赖 TypeScript 类型断言。M2 的 `read_file` 是当前
+唯一注册的真实工具，其余六个工具在 M3 接入同一 Registry。
+
+当前 `ToolResult.status` 是 `success`、`error`、`denied` 或 `aborted`；`truncated` 是与
+status 正交的布尔字段，表示结果内容是否在统一边界被截断，而不是另一种终态。
+Tool call metadata 在 Registry 统一校验：`toolCallId` 为非空且最多 128 个 UTF-8 字节，
+工具名只允许 `[A-Za-z0-9_-]` 且最多 64 个 UTF-8 字节，错误 code 最多 64 个 UTF-8 字节。
+四种 `ToolResult` 状态共享完整 JSON envelope 的默认 64 KiB 上限；限制作用于整个 envelope，
+不是只限制 `content`，超限时只能得到有明确 `truncated` 标记的结果或可解释错误。Loop
+生成的 synthetic 或二次脱敏 `ToolResult` 也必须复用完整 envelope 限制；`RunDiagnostic` 的
+`message` 与 `causeCode` 各有 8 KiB 上限。
 
 确认门位于 Registry 的统一执行边界，而不是散落在七个工具中：
 
@@ -213,12 +240,19 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 ### 6.3 七个工具的 V1 行为
 
+以下是 V1 的完整工具契约。M2 当前只实现第一项 `read_file`；其余六项保持为 M3 的目标，
+不能在当前状态下当作可用能力。
+
 #### `read_file`
 
 - 输入：`path: string`。
 - 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
   `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接读取默认拒绝。
 - 输出：文本内容、路径和读取字节数；结果超过限制时明确标记截断或失败。
+- 生产默认最多读取 256 KiB；读取上限在打开/读取过程中都必须保持有限，不能根据不可信的
+  文件大小无限分配内存。
+- 目标以 `O_NONBLOCK` 打开，并在同一 handle 上执行 `fstat`；FIFO 等非普通文件在任何读取
+  前拒绝，避免特殊文件阻塞或被当作普通文本资源。
 - 文件不存在、路径是目录、无权限、编码错误等，返回结构化错误 tool result，不崩溃。
 
 #### `write_file`
@@ -345,7 +379,9 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
 | 单次模型流响应 | 默认 1 MiB 原始网络字节，超出时取消 reader 并报错 |
 | 单个命令 | timeout 60s，abort 时回收子进程 |
 | 单次 web 请求 | timeout 30s，限制响应体大小 |
-| 单个 tool result | 默认 64 KiB，超出时截断并标注 |
+| 单个完整 ToolResult envelope（四种 status 共用，含 synthetic/二次脱敏结果） | 默认 64 KiB，超出时截断并标注或报错 |
+| RunDiagnostic message / causeCode | 各 8 KiB |
+| tool call metadata | name 64 UTF-8 bytes、toolCallId 128 UTF-8 bytes、error code 64 UTF-8 bytes |
 | 单个 web response | 默认 1 MiB，超出时终止/报错 |
 | Agent Loop | 默认最多 20 turns |
 
@@ -353,16 +389,18 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
 
 ## 10. 事件与错误契约
 
-事件是 CLI、session 和测试之间的稳定边界，至少包含：
+非终态 `RunEvent` 是 CLI、session 和测试之间的稳定观察边界，至少包含：
 
 `run_started`、`assistant_delta`、`assistant_message_finalized`、`tool_call_requested`、
-`tool_confirmation_required`、`tool_started`、`tool_finished`、`tool_denied`、
-`run_completed`、`run_aborted`、`run_failed`。
+`tool_confirmation_required`、`tool_started`、`tool_finished`、`tool_denied`。
 
-事件必须带 run 标识和必要的 tool call 标识；delta 事件可高频产生但不落盘。事件监听器
-抛错时要由协调器处理，不能让一个 UI listener 破坏工具或 session 的核心状态。
-其中 `run_completed`、`run_failed`、`run_aborted` 只由 Application Coordinator 在持久化
-边界之后各发一次；Agent Loop 只返回内部 `RunResult` 和非终态流事件。
+事件必须带 run 标识和必要的 tool call 标识；delta 事件可高频产生但不落盘。当前 Loop 将
+事件监听器抛错视为 observer failure，在 Loop 内统一转换为 `internal_error` 的 failed
+`RunResult`，并完成必要的工具结果闭合；不能把该异常交给 Coordinator，也不能让一个 UI
+listener 破坏工具/消息核心状态。
+`run_completed`、`run_failed`、`run_aborted` 不属于 M2 `RunEvent`；它们是未来
+Application Coordinator 在持久化边界之后各发一次的 application-level terminal event。
+Agent Loop 当前只返回内部 `RunResult` 和上述非终态流事件。
 
 错误至少按以下类别区分：
 
@@ -399,8 +437,16 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
   `.env.*`、`.pion/sessions/**`、`.git/**` deny patterns。
 - web_fetch 测试：使用本地 HTTP server 覆盖同源重定向成功、循环/超过 5 次停止、跨源
   停止且未请求目标，不依赖公网。
-- live smoke：仅通过 `npm run smoke:deepseek` 显式运行并加载项目 `.env`，不能成为默认
-  `check` 的必要条件；`--tool` 只验证 tool-call wire 结构，不执行工具。
+- live smoke：仅通过 `npm run smoke:deepseek` 或 `npm run smoke:agent` 显式运行并加载项目
+  `.env`，不能成为默认 `check` 的必要条件；M1 的 `--tool` 只验证 tool-call wire 结构，
+  不执行工具；M2 的 Agent smoke 只注册 smoke 专用的 `read_file` 包装定义，validator 精确
+  允许 `path: "package.json"`，不直接打印 raw `ToolResult`/`content`、key、认证 header、
+  完整环境或 session，只输出工具名称/status 与脱敏后的模型回答；模型可能引用允许外发的
+  `package.json` 内容。只有成功的 `tool_finished(read_file)` 和最终 `completed` 才通过。该
+  smoke 已于 2026-08-24 经明确外发授权实际验证成功（exit 0）：观察到
+  `[tool read_file success]`、模型回答 package name/version 为 `pion`/`0.1.0` 和
+  `run: completed`；未创建 session，未见 key，真实 DeepSeek continuation 成功。读取范围仍
+  只限 `package.json`，不能据此宣称其他工具已验证。
 
 V1 端到端验收至少包括：
 

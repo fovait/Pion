@@ -2,14 +2,16 @@ import type {
   AgentMessage,
   AssistantMessage,
   SystemMessage,
+  ToolCall,
+  ToolMessage,
   UserMessage,
 } from "../agent/messages.ts";
+import { createSecretRedactor, type SecretRedactor } from "../security/redaction.ts";
 import type {
   JsonSchema,
   LLMEvent,
   LLMPort,
   LLMStreamRequest,
-  LLMToolCall,
   LLMUsage,
   ToolCallDeltaEvent,
   ToolSpec,
@@ -140,9 +142,29 @@ interface WireUserMessage {
 interface WireAssistantMessage {
   readonly role: "assistant";
   readonly content: string;
+  readonly tool_calls?: readonly WireToolCall[];
 }
 
-type WireMessage = WireSystemMessage | WireUserMessage | WireAssistantMessage;
+interface WireToolCall {
+  readonly id: string;
+  readonly type: "function";
+  readonly function: {
+    readonly name: string;
+    readonly arguments: string;
+  };
+}
+
+interface WireToolMessage {
+  readonly role: "tool";
+  readonly tool_call_id: string;
+  readonly content: string;
+}
+
+type WireMessage =
+  | WireSystemMessage
+  | WireUserMessage
+  | WireAssistantMessage
+  | WireToolMessage;
 
 interface WireToolSpec {
   readonly type: "function";
@@ -167,7 +189,7 @@ interface DeepSeekRequest {
 }
 
 interface ToolCallAccumulator {
-  id: string;
+  toolCallId: string;
   name: string;
   argumentsJson: string;
 }
@@ -224,8 +246,61 @@ function mapUserMessage(message: UserMessage): WireUserMessage {
   return { role: "user", content: message.content };
 }
 
+function mapToolCall(toolCall: ToolCall): WireToolCall {
+  // This is an explicit allowlist. Registry-only fields never cross the LLM
+  // Port boundary, and the internal toolCallId maps to the provider's id.
+  const { toolCallId, name, argumentsJson } = toolCall;
+  return {
+    id: toolCallId,
+    type: "function",
+    function: { name, arguments: argumentsJson },
+  };
+}
+
 function mapAssistantMessage(message: AssistantMessage): WireAssistantMessage {
-  return { role: "assistant", content: message.content };
+  if (message.toolCalls === undefined || message.toolCalls.length === 0) {
+    return { role: "assistant", content: message.content };
+  }
+
+  return {
+    role: "assistant",
+    content: message.content,
+    tool_calls: message.toolCalls.map(mapToolCall),
+  };
+}
+
+const TOOL_RESULT_WIRE_KEYS = new Set([
+  "toolCallId",
+  "name",
+  "status",
+  "code",
+  "content",
+  "isError",
+  "truncated",
+]);
+
+function mapToolResult(result: ToolMessage["result"]): string {
+  // Preserve the structured result envelope while explicitly filtering
+  // registry-only capabilities that might be attached at runtime.
+  const wireResult: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(result)) {
+    if (TOOL_RESULT_WIRE_KEYS.has(key)) {
+      wireResult[key] = value;
+    }
+  }
+  return JSON.stringify(wireResult);
+}
+
+function mapToolMessage(message: ToolMessage): WireToolMessage {
+  // DeepSeek receives the correlation id in the wire field and the bounded,
+  // structured result envelope as JSON content. Registry-only capabilities do
+  // not cross the adapter boundary.
+  const { toolCallId, result } = message;
+  return {
+    role: "tool",
+    tool_call_id: toolCallId,
+    content: mapToolResult(result),
+  };
 }
 
 function mapMessage(message: AgentMessage): WireMessage {
@@ -236,6 +311,8 @@ function mapMessage(message: AgentMessage): WireMessage {
       return mapUserMessage(message);
     case "assistant":
       return mapAssistantMessage(message);
+    case "tool":
+      return mapToolMessage(message);
   }
 }
 
@@ -270,7 +347,7 @@ export function buildDeepSeekRequest(
 
 export function aggregateToolCallDeltas(
   deltas: readonly ToolCallDeltaEvent[],
-): readonly LLMToolCall[] {
+): readonly ToolCall[] {
   const calls = new Map<number, ToolCallAccumulator>();
 
   for (const delta of deltas) {
@@ -278,9 +355,9 @@ export function aggregateToolCallDeltas(
       throw new DeepSeekProtocolError("tool call index must be a non-negative integer");
     }
 
-    const current = calls.get(delta.index) ?? { id: "", name: "", argumentsJson: "" };
+    const current = calls.get(delta.index) ?? { toolCallId: "", name: "", argumentsJson: "" };
     if (delta.idDelta !== undefined) {
-      current.id += delta.idDelta;
+      current.toolCallId += delta.idDelta;
     }
     if (delta.nameDelta !== undefined) {
       current.name += delta.nameDelta;
@@ -294,13 +371,13 @@ export function aggregateToolCallDeltas(
   return [...calls.entries()]
     .sort(([left], [right]) => left - right)
     .map(([index, call]) => {
-      if (call.id.length === 0 || call.name.length === 0) {
+      if (call.toolCallId.length === 0 || call.name.length === 0) {
         throw new DeepSeekProtocolError(
           `tool call at index ${index} is missing an id or function name`,
         );
       }
       return {
-        id: call.id,
+        toolCallId: call.toolCallId,
         name: call.name,
         argumentsJson: call.argumentsJson,
       };
@@ -648,8 +725,8 @@ async function readLimitedBody(
   return { text, truncated };
 }
 
-function redactErrorText(text: string, apiKey: string): string {
-  let redacted = apiKey.length > 0 ? text.split(apiKey).join("[REDACTED]") : text;
+function redactErrorText(text: string, redactSecret: SecretRedactor): string {
+  let redacted = redactSecret(text);
   redacted = redacted.replace(
     /(authorization\s*[:=]\s*["']?bearer\s+)[^\s,"'}]+/gi,
     "$1[REDACTED]",
@@ -743,11 +820,12 @@ export class DeepSeekPort implements LLMPort {
           this.config.maxErrorBodyBytes,
           abortState.controller.signal,
         );
+        const redactSecret = createSecretRedactor(this.config.apiKey);
         const preview = redactErrorText(
           errorBody.text + (errorBody.truncated ? " [truncated]" : ""),
-          this.config.apiKey,
+          redactSecret,
         );
-        const statusText = redactErrorText(response.statusText, this.config.apiKey);
+        const statusText = redactErrorText(response.statusText, redactSecret);
         throw new DeepSeekHttpError(response.status, statusText, preview);
       }
 

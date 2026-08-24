@@ -97,6 +97,87 @@ test("buildDeepSeekRequest omits empty tools and keeps the configured model at t
   assert.deepEqual(request.stream_options, { include_usage: true });
 });
 
+test("buildDeepSeekRequest maps internal assistant tool calls and tool results through an allowlist", () => {
+  const request = buildDeepSeekRequest(
+    [
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          toolCallId: "call-1",
+          name: "read_file",
+          argumentsJson: '{"path":"README.md"}',
+        }],
+      },
+      {
+        role: "tool",
+        toolCallId: "call-1",
+        name: "read_file",
+        result: Object.assign({
+          toolCallId: "call-1",
+          name: "read_file",
+          status: "success",
+          content: "README contents",
+          isError: false,
+          truncated: false,
+        } as const, {
+          execute: "registry-only",
+          validate: "registry-only",
+          confirmation: "registry-only",
+          maxResultBytes: 64 * 1024,
+        }),
+      },
+    ],
+    [],
+    "test-model",
+  );
+
+  assert.deepEqual(request.messages, [
+    {
+      role: "assistant",
+      content: "",
+      tool_calls: [{
+        id: "call-1",
+        type: "function",
+        function: {
+          name: "read_file",
+          arguments: '{"path":"README.md"}',
+        },
+      }],
+    },
+    {
+      role: "tool",
+      tool_call_id: "call-1",
+      content: JSON.stringify({
+        toolCallId: "call-1",
+        name: "read_file",
+        status: "success",
+        content: "README contents",
+        isError: false,
+        truncated: false,
+      }),
+    },
+  ]);
+
+  const serialized = JSON.stringify(request);
+  assert.equal(serialized.includes("execute"), false);
+  assert.equal(serialized.includes("validate"), false);
+  assert.equal(serialized.includes("confirmation"), false);
+  assert.equal(serialized.includes("maxResultBytes"), false);
+
+  const toolWireMessage = request.messages[1];
+  assert.equal(toolWireMessage.role, "tool");
+  if (toolWireMessage.role !== "tool") return;
+  assert.deepEqual(JSON.parse(toolWireMessage.content), {
+    toolCallId: "call-1",
+    name: "read_file",
+    status: "success",
+    content: "README contents",
+    isError: false,
+    truncated: false,
+  });
+});
+
 test("DeepSeekPort parses text, usage choices=[], finish reason, and [DONE]", async () => {
   let requestBody: unknown;
   const fetchImpl: FetchLike = async (_input, init) => {
@@ -155,7 +236,7 @@ test("DeepSeekPort emits tool-call deltas and aggregates fragmented calls at don
   assert.deepEqual(events.at(-1), {
     type: "done",
     finishReason: "tool_calls",
-    toolCalls: [{ id: "call-1", name: "read_file", argumentsJson: '{"path":"README.md"}' }],
+    toolCalls: [{ toolCallId: "call-1", name: "read_file", argumentsJson: '{"path":"README.md"}' }],
   });
 });
 
@@ -166,8 +247,8 @@ test("aggregateToolCallDeltas sorts indexes and rejects incomplete calls", () =>
       { type: "tool_call_delta", index: 0, idDelta: "a", nameDelta: "first", argumentsDelta: "{}" },
     ]),
     [
-      { id: "a", name: "first", argumentsJson: "{}" },
-      { id: "b", name: "second", argumentsJson: "{}" },
+      { toolCallId: "a", name: "first", argumentsJson: "{}" },
+      { toolCallId: "b", name: "second", argumentsJson: "{}" },
     ],
   );
   assert.throws(

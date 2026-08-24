@@ -64,6 +64,9 @@ pion/
 │   │   ├── types.ts             # M1：内部 port / stream 事件
 │   │   ├── deepseek.ts           # M1：provider adapter
 │   │   └── sse.ts                # M1：SSE/delta parser
+│   ├── smoke/
+│   │   ├── deepseek.ts           # M1：显式 provider smoke
+│   │   └── agent-loop.ts         # M2：显式 Agent Loop smoke
 │   ├── agent/
 │   │   ├── messages.ts           # M2：AgentMessage
 │   │   ├── loop.ts               # M2：Agent Loop
@@ -251,6 +254,74 @@ S-02、S-15 的 port/adapter/wire/ToolSpec 分离可由测试证明，默认测�
 
 ## 5. M2：Agent Loop、消息和统一工具边界
 
+### M2 实现与验证记录
+
+实现状态：核心代码、offline 自动验证和真实 provider smoke 均已完成。2026-08-24 经明确
+外发授权由父 Agent 运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、
+模型回答 package name/version 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，
+真实 DeepSeek continuation 成功。smoke wrapper 只允许精确读取 `package.json`，不能把结果扩大
+解释为其他工具已验证。最终 commit 与学习回顾由父 Agent 完成，M3 尚未开始。
+
+#### DeepSeek provider preflight（强制复核）
+
+核对日期：2026-08-23。
+
+核对结论：当前 OpenAI-compatible base URL 为 `https://api.deepseek.com`，Chat Completions
+endpoint 为 `POST /chat/completions`；当前官方模型列表包含 `deepseek-v4-flash` 和
+`deepseek-v4-pro`，但模型名只进入 adapter 的集中配置并允许 `DEEPSEEK_MODEL` 覆盖，
+不进入 AgentMessage/LLMPort 契约。`stream=true` 返回 data-only SSE，结束标记为
+`data: [DONE]`；`stream_options.include_usage=true` 的 usage chunk 在结束前以
+`choices=[]` 形式出现。工具请求使用 `tools[].type=function` 及
+`function.name/description/parameters`；continuation 的 assistant tool call 映射到
+`tool_calls`，工具结果通过 `role: "tool"`、`tool_call_id` 和有限的结构化内容返回。
+本项目显式发送 `thinking.type=disabled`，不把 reasoning 字段当作普通回答。
+
+官方页面没有完整列出 streaming tool-call fragment 的每一帧，因此
+`delta.tool_calls[].index/id/function.name/function.arguments` 的具体分片形状仍是
+OpenAI-compatible 推断，不能写成已由官方完整确认的永久契约；当前实现将其限制在
+DeepSeek adapter 内，并在 `done` 时聚合成 provider-independent `ToolCall`。
+
+官方链接：
+
+- [Create Chat Completion](https://api-docs.deepseek.com/api/create-chat-completion/)
+- [List Models](https://api-docs.deepseek.com/api/list-models/)
+- [Tool Calls](https://api-docs.deepseek.com/guides/tool_calls/)
+
+#### M2 核心实现与验证
+
+- 已实现内部 `AgentMessage`、`ToolCall`、`ToolResult`、非终态 `RunEvent` 和内部
+  `RunResult`；`run_completed`/`run_failed`/`run_aborted` 保留给未来 Coordinator，Loop
+  不直接发 application-level terminal event。
+- 已实现串行 Agent Loop：无工具、多轮 continuation、unknown tool、坏 JSON/坏参数、tool
+  error、`maxTurns`、LLM/provider error、abort，以及多工具 abort 时当前/未开始 call 的
+  finalized `status: "aborted"` / `isError` 结果闭合。
+- 已实现统一 `ToolRegistry`：provider-facing `ToolSpec` 与 Registry-owned `ToolDefinition`
+  分层；参数先以 `unknown` 接收，再通过运行时 validator 校验。M2 不引入完整 JSON Schema
+  引擎，JSON Schema 是 provider 元数据，运行时函数是权威校验；工具名、toolCallId 和错误
+  code 的 metadata 上限/格式由 Registry 集中校验，四种 `ToolResult` status 共用完整 JSON
+  envelope 的默认 64 KiB 限制；synthetic 或二次脱敏的 `ToolResult` 也复用该完整 envelope
+  限制，Loop 的 `RunDiagnostic` message/causeCode 各有 8 KiB 上限。
+- 确认门只允许 exact `y`/`Y`；空输入、`n`/`N`、无效输入和 EOF 是 denied，确认期 abort
+  单独是 aborted，不执行副作用。每个 `ToolDefinition` 必须显式声明 `never` 或 `always`
+  confirmation policy；Registry 对缺失/非法策略严格运行时校验并 fail-closed，`read_file`
+  显式声明 `confirmation: { type: "never" }`。`truncated` 是与 `status` 正交的结果字段。
+- 已知 `DEEPSEEK_API_KEY` 在 Registry、Loop 的 message/event/result/diagnostic 边界统一
+  替换；实现明确不声称未知 secret 能被识别或隔离。
+- 最小 `read_file` 已接入 Registry：相对/绝对路径先做 cwd lexical 检查，再做 realpath
+  检查；生产默认最多读取 256 KiB；通过 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取
+  前拒绝 FIFO 等非普通文件；拒绝 cwd 外/realpath escape 和嵌套 `.env`、`.env.*`、
+  `.pion/sessions/**`、`.git/**`。
+- 新增显式 `npm run smoke:agent`：加载项目 `.env`，只注册启动 cwd 的 smoke 专用
+  `read_file` 包装定义，validator 只允许精确 `path: "package.json"`，因此用户自定义 prompt
+  不能扩大读取范围；使用同一个 `SecretRedactor` 贯穿 Registry/Loop，默认强制模型先读
+  `package.json` 再回答 name/version；不直接打印 raw `ToolResult`/`content`、key、认证 header、
+  完整环境或 session，只输出工具名称/status 与脱敏后的模型回答（模型可能引用允许外发的
+  `package.json` 内容），且只有成功的 `tool_finished(read_file)` 与最终 `completed` 才通过。
+  `DEEPSEEK_MODEL` 可选。
+- offline `npm run check` 验证记录：117 个测试全部通过，且不读取 `.env`、不访问公网；上述
+  `npm run smoke:agent` live 验证也已完成（2026-08-24，exit 0）。M2 的实现、自动验证和 live
+  验证均已完成；最终 commit 与学习回顾由父 Agent 完成，M3 尚未开始。
+
 ### 概念
 
 学习 agent 的核心闭环：模型提出行动，程序执行行动，把结果作为新消息反馈，再让模型
@@ -260,16 +331,16 @@ S-02、S-15 的 port/adapter/wire/ToolSpec 分离可由测试证明，默认测�
 ### 架构位置
 
 连接 M1 的 readonly `ToolSpec[]`、Agent Loop、Registry 和 RunEvent；在本阶段定义
-Registry-owned `ToolDefinition`，先实现一个最小只读工具（如 `read_file`）来验证闭环，
-再为后续七工具预留相同的注册入口。确认门必须在 Registry 统一边界，不能复制到每个
-工具函数。
+Registry-owned `ToolDefinition`，先实现一个最小只读工具 `read_file` 来验证闭环，再为
+后续七工具预留相同的注册入口。确认门必须在 Registry 统一边界，不能复制到每个工具函数。
 
 ### 交付物
 
 - `AgentMessage`、`ToolCall`、`ToolResult` 和 `RunEvent` 的内部类型；
 - Agent Loop：无工具完成、多轮工具、串行执行、unknown tool、坏参数、tool error、
   `maxTurns` 和 abort，并返回内部 `RunResult`/非终态流事件；
-- Tool Registry：`ToolDefinition`、JSON Schema/运行时校验、结果大小限制、统一确认回调；
+- Tool Registry：`ToolDefinition`、provider JSON Schema 元数据 + runtime validator、结果大小
+  限制、统一确认回调；
 - Registry 统一的已知 provider-secret 脱敏边界（至少 `DEEPSEEK_API_KEY`），以及最小
   `read_file` 的 cwd 规范化、realpath escape 拒绝和 `.env`、`.env.*`、`.pion/sessions/**`、
   `.git/**` deny 策略；后续工具复用该集中策略；
@@ -277,6 +348,8 @@ Registry-owned `ToolDefinition`，先实现一个最小只读工具（如 `read_
   `run_completed`/`run_failed`/`run_aborted`，Loop 不直接发终态事件；
 - `read_file` 的最小实现；
 - scripted fake LLM 测试 fixtures。
+- DeepSeek tool-call continuation 的 wire 映射（assistant tool calls / tool results）与
+  `thinking.type=disabled` 的集中配置；streaming delta shape 的推断边界记录在文档中。
 
 ### TypeScript / Node.js 知识点
 
@@ -303,6 +376,10 @@ Registry-owned `ToolDefinition`，先实现一个最小只读工具（如 `read_
   `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` deny patterns；
 - Agent Loop 不发 application-level terminal event，只返回 RunResult/非终态事件；
 - delta 事件不直接写入任何 session（可用内存 spy 验证）。
+- `npm run check` 的离线记录为 117/117 tests passed；live Agent smoke 已在 2026-08-24 经
+  明确外发授权实际运行并通过：exit 0，观察到 `[tool read_file success]`、模型回答
+  package name/version 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，真实
+  DeepSeek continuation 成功。读取范围只限 `package.json`。
 
 ### 手动验收
 
@@ -311,12 +388,18 @@ Registry-owned `ToolDefinition`，先实现一个最小只读工具（如 `read_
   denied 可继续路径和 Ctrl+C 的 aborted 停止路径；
 - 解释为什么「工具失败」是模型可见数据，而「provider 协议失败」结束当前 run；
 - 手动触发 Ctrl+C，确认 active loop 进入 aborted 状态。
+- 父 Agent 已在明确外发授权后于 2026-08-24 实际运行 `npm run smoke:agent`，确认真实 DeepSeek
+  先调用 `read_file(package.json)`、成功完成 `tool_finished(read_file)`、最终为 `completed`，
+  exit 0；不直接打印 raw `ToolResult`/`content`、key、认证 header、完整环境或 session，而是
+  输出工具名称/status 与脱敏后的模型回答（模型回答 package name/version 为 `pion`/`0.1.0`），
+  且没有创建 session、未见 key。真实 DeepSeek continuation 成功，读取范围只限 `package.json`。
 
 ### 退出条件
 
 S-03、S-05、S-06、S-12–S-15 的核心 loop/registry 契约由确定性测试覆盖；确认门不会绕过；
-S-12 的已知 secret 脱敏、unknown secret 的诚实边界、最小 `read_file` cwd/realpath/deny
-策略均已有测试；所有运行事件和 finalized message 语义清楚；用户明确继续后进入 M3。退出前暂停。
+S-12 的已知 secret 脱敏、unknown secret 的诚实边界、最小 `read_file` cwd lexical/realpath/
+nested deny 策略均已有测试；所有运行事件和 finalized message 语义清楚。M2 的实现、自动验证
+和 live smoke 均已完成；最终 commit 与学习回顾由父 Agent 完成，M3 尚未开始，退出前暂停。
 
 ## 6. M3：七个 coding 工具与资源限制
 

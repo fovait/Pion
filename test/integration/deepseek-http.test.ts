@@ -222,7 +222,7 @@ test("DeepSeekPort parses a real HTTP tool-call fixture and keeps registry field
     assert.deepEqual(events.at(-1), {
       type: "done",
       finishReason: "tool_calls",
-      toolCalls: [{ id: "call-1", name: "read_file", argumentsJson: '{"path":"README.md"}' }],
+      toolCalls: [{ toolCallId: "call-1", name: "read_file", argumentsJson: '{"path":"README.md"}' }],
     });
   });
 });

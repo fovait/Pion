@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test test/unit/*.test.ts test/integration/*.test.ts",
     "check": "npm run typecheck && npm test",
-    "smoke:deepseek": "node --env-file-if-exists=.env src/smoke/deepseek.ts"
+    "smoke:deepseek": "node --env-file-if-exists=.env src/smoke/deepseek.ts",
+    "smoke:agent": "node --env-file-if-exists=.env src/smoke/agent-loop.ts"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

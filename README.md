@@ -21,8 +21,8 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库已完成 M2 核心实现、自动验证和真实 live smoke 验证；最终提交与学习回顾仍由父
-Agent 完成，M3 尚未开始：
+当前仓库已完成 M2 核心实现、自动验证和真实 live smoke 验证；M1/M2 的源码导读和复习材料
+见 [`docs/learning/README.md`](docs/learning/README.md)，M3 尚未开始：
 
 - `src/index.ts` 只读取 `package.json`、展示基础 Node/TypeScript 行为，并判断
   `DEEPSEEK_API_KEY` 是否存在；它仍是 M0 诊断入口，不是正式 CLI。
@@ -52,7 +52,7 @@ Agent 完成，M3 尚未开始：
   它共享已知 secret 脱敏边界，不创建 session；不直接打印 raw `ToolResult`/`content`、key、
   认证 header、完整环境或 session，只输出工具名称/status 和脱敏后的模型回答（模型可能
   引用允许外发的 `package.json` 内容），并且只把成功的 `tool_finished(read_file)` 计为 smoke
-  通过条件。该 live smoke 已在 2026-08-24 经明确外发授权由父 Agent 实际运行：
+  通过条件。该 live smoke 已在 2026-08-24 经用户明确外发授权实际运行：
   `npm run smoke:agent` exit 0，观察到 `[tool read_file success]`、模型回答 package name
   `pion` / version `0.1.0` 和 `run: completed`；未创建 session，未见 key。真实 DeepSeek
   continuation 成功。读取范围仍严格限制为 `package.json`，不能把该结果扩大解释为其他工具已验证。
@@ -145,6 +145,11 @@ npm run smoke:agent
 用户负责阅读、提问和理解原理，agent 负责在当前任务范围内实现代码、测试并解释它和
 文档的对应关系。未验证的工作不会被标记为完成，也不会作为已完成里程碑提交。
 
+从 M1 起，每个已完成阶段的详细复习材料集中在
+[`docs/learning/`](docs/learning/README.md)：它们以真实源码和测试为准，包含心智模型、
+TypeScript/Node.js 基础、验证事实、限制、Git 检查点和自检题。M0 在该规则建立前完成，
+基础内容仍由主文档承载。
+
 ## 计划中的能力边界
 
 MVP/V1 之后再考虑的方向包括多 provider、TUI、工具并行、steering/follow-up、session
@@ -159,6 +164,7 @@ MVP/V1 之后再考虑的方向包括多 provider、TUI、工具并行、steerin
 | [`docs/SPEC.md`](docs/SPEC.md) | 做什么：V1 行为、边界、接口契约和验收 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 为什么这样拆分：模块、消息、事件和运行流 |
 | [`docs/PLAN.md`](docs/PLAN.md) | 怎么做：M0–M7 的学习、实现和验证顺序 |
+| [`docs/learning/README.md`](docs/learning/README.md) | 已完成阶段的源码导读、复习材料和自检题 |
 
 四份主文档分别负责入口、行为、架构和路线；修改运行行为时同步更新对应文档，不把同一
 份契约复制到多个地方。

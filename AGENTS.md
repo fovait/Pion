@@ -20,6 +20,11 @@ Pi，也不把 Pi 的公共 API 当作 Pion 的 API。
 
 - 用户负责阅读、提问和理解原理；agent 负责在批准的范围内写代码、测试和解释。
 - 每次实现都要点明它体现的 TypeScript / Node.js 知识点，并且讲解必须对应仓库真实代码。
+- 从 M1 起，每个里程碑退出前都必须在 [`docs/learning/README.md`](docs/learning/README.md) 中
+  登记，并有对应的 `docs/learning/M<阶段>.md` 学习回顾文档；M0 在本规则建立前已经完成，基础
+  内容继续由主文档承载，除非后续单独补写。回顾文档必须链接到真实源码和测试，记录概念/心智
+  模型、TypeScript 与 Node.js 基础、自动验证和手动验收事实、已知限制、Git 检查点以及自检题；
+  不能把计划中的能力写成已经实现。
 - 每个 M0–M7 里程碑结束后必须暂停，等待用户明确说“继续”；不能因为代码已经能运行就
   自动进入下一阶段。
 - 未通过自动验证或手动验收的工作必须标记为未完成，不得在总结中宣称为可用能力。
@@ -141,6 +146,8 @@ Pi，也不把 Pi 的公共 API 当作 Pion 的 API。
 - `docs/SPEC.md`：行为契约、错误/安全边界、工具、session、CLI 和验收；回答“做什么”。
 - `docs/ARCHITECTURE.md`：组件责任、依赖方向、消息/事件/生命周期和设计理由；回答“为什么”。
 - `docs/PLAN.md`：M0–M7 的概念、交付、验证、退出条件和暂停点；回答“怎么做”。
+- `docs/learning/README.md` 与 `docs/learning/M<阶段>.md`：已完成阶段的复习路径、真实源码讲解、
+  验证记录和自检题；回答“学到了什么、如何复习”。
 - `AGENTS.md`：本文件的长期协作、教学、安全和 Git 约束，不重复整份产品规格。
 - 新增 VNext 能力必须先有独立任务契约，评估对 AgentMessage、RunEvent、Session 和安全
   模型的影响；不能为了未来扩展提前污染 V1。
@@ -148,8 +155,8 @@ Pi，也不把 Pi 的公共 API 当作 Pion 的 API。
 ## 8. 当前学习路径
 
 0. 项目脚手架（package.json / tsconfig / ESM）
-1. DeepSeek 流式对话（fetch / SSE / abort）
-2. 工具调用 + Agent Loop（消息、事件、确认门）
+1. DeepSeek 流式对话（fetch / SSE / abort），回顾见 [`docs/learning/M1.md`](docs/learning/M1.md)
+2. 工具调用 + Agent Loop（消息、事件、确认门），回顾见 [`docs/learning/M2.md`](docs/learning/M2.md)
 3. coding agent 工具集（文件、搜索、命令、网络）
 4. 项目内 session 持久化（线性 JSONL）
 5. CLI / REPL、错误处理和中断

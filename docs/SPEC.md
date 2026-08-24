@@ -34,12 +34,12 @@ DeepSeek continuation 在 adapter 边界把 finalized assistant tool calls 和 t
 delta 的具体分片形状仍是 OpenAI-compatible 推断，不能当作 provider 永久承诺。
 
 M2 的 offline `npm run check` 验证记录为 117 个测试全部通过；默认检查不读取 `.env`、
-不需要 key 或公网。真实 provider smoke 也已完成：2026-08-24 经明确外发授权由父 Agent
+不需要 key 或公网。真实 provider smoke 也已完成：2026-08-24 经用户明确外发授权
 运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name
 为 `pion`、version 为 `0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek
 continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.json"`，不能把结果扩大解释
-为其他工具已验证。M2 的实现、自动验证和 live 验证已完成；最终 commit 与学习回顾由父 Agent
-完成，M3 尚未开始。
+为其他工具已验证。M2 的实现、自动验证和 live 验证已完成，并已形成独立 Git 检查点
+`363f025`；M3 尚未开始。
 
 `src/index.ts` 仍是 M0 诊断入口。M2 当前只注册 `read_file`；其余六个 coding 工具、session、
 正式 one-shot CLI 和 REPL 尚未实现，因此不能据此宣称 V1 已经可用。

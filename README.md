@@ -21,8 +21,7 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库已完成 M2 核心实现、自动验证和真实 live smoke 验证；M1/M2 的源码导读和复习材料
-见 [`docs/learning/README.md`](docs/learning/README.md)，M3 尚未开始：
+当前仓库已完成 M2 核心实现、自动验证和真实 live smoke 验证；M3 尚未开始：
 
 - `src/index.ts` 只读取 `package.json`、展示基础 Node/TypeScript 行为，并判断
   `DEEPSEEK_API_KEY` 是否存在；它仍是 M0 诊断入口，不是正式 CLI。
@@ -145,11 +144,6 @@ npm run smoke:agent
 用户负责阅读、提问和理解原理，agent 负责在当前任务范围内实现代码、测试并解释它和
 文档的对应关系。未验证的工作不会被标记为完成，也不会作为已完成里程碑提交。
 
-从 M1 起，每个已完成阶段的详细复习材料集中在
-[`docs/learning/`](docs/learning/README.md)：它们以真实源码和测试为准，包含心智模型、
-TypeScript/Node.js 基础、验证事实、限制、Git 检查点和自检题。M0 在该规则建立前完成，
-基础内容仍由主文档承载。
-
 ## 计划中的能力边界
 
 MVP/V1 之后再考虑的方向包括多 provider、TUI、工具并行、steering/follow-up、session
@@ -164,7 +158,6 @@ MVP/V1 之后再考虑的方向包括多 provider、TUI、工具并行、steerin
 | [`docs/SPEC.md`](docs/SPEC.md) | 做什么：V1 行为、边界、接口契约和验收 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 为什么这样拆分：模块、消息、事件和运行流 |
 | [`docs/PLAN.md`](docs/PLAN.md) | 怎么做：M0–M7 的学习、实现和验证顺序 |
-| [`docs/learning/README.md`](docs/learning/README.md) | 已完成阶段的源码导读、复习材料和自检题 |
 
 四份主文档分别负责入口、行为、架构和路线；修改运行行为时同步更新对应文档，不把同一
 份契约复制到多个地方。
@@ -172,5 +165,6 @@ MVP/V1 之后再考虑的方向包括多 provider、TUI、工具并行、steerin
 ## Git 维护
 
 仓库使用 Git 保存每个可回滚的学习检查点。一个已验证的里程碑对应一个独立提交；提交前
-检查工作区状态、暂存差异、测试结果和敏感信息，只提交当前里程碑相关文件，不破坏已有
-历史，也不添加 `Co-Authored-By`、AI 签名或其他自动生成署名。
+检查工作区状态、暂存差异、测试结果和敏感信息，只提交当前里程碑相关的源码、测试、配置
+和必要项目文档，不破坏已有历史，也不添加 `Co-Authored-By`、AI 签名或其他自动生成署名。
+项目无关文件默认不跟踪；如确需上传，必须先列出具体路径和用途并获得用户明确确认。

@@ -24,11 +24,11 @@ Pion 要同时满足两个目标：
 当前实现已完成 M2 的核心边界：内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent
 Loop、统一 Tool Registry、known-secret 脱敏和最小 `read_file`。生产 `read_file` 默认有
 256 KiB 的有限读取上限；M2 offline `npm run check` 的验证记录为 117 个测试全部通过。
-真实 Agent smoke 也已完成：2026-08-24 经明确外发授权由父 Agent 运行
+真实 Agent smoke 也已完成：2026-08-24 经用户明确外发授权运行
 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name/version
 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek continuation
 成功。smoke wrapper 只允许精确读取 `package.json`，不能据此宣称其他工具已验证。M2 的实现、
-自动验证和 live 验证已完成；最终 commit 与学习回顾由父 Agent 完成，M3 尚未开始。
+自动验证和 live 验证已完成，并已形成独立 Git 检查点 `363f025`；M3 尚未开始。
 
 ## 2. 系统总览
 

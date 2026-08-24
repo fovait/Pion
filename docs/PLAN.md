@@ -3,8 +3,6 @@
 本文档回答「怎么做、按什么顺序」。它把
 [`docs/SPEC.md`](SPEC.md) 的行为契约拆成 M0–M7 八个里程碑，并为每个里程碑规定概念、
 架构位置、交付物、TypeScript/Node.js 知识点、自动验证、手动验收和退出条件。
-已完成阶段的源码导读和复习内容另见 [`docs/learning/README.md`](learning/README.md)；本计划
-只保留路线、交付和退出条件，不替代学习章节。
 
 每个里程碑都必须经历：
 
@@ -59,11 +57,7 @@ pion/
 ├── docs/
 │   ├── SPEC.md
 │   ├── ARCHITECTURE.md
-│   ├── PLAN.md
-│   └── learning/
-│       ├── README.md              # 已完成阶段的复习索引
-│       ├── M1.md                  # M1 源码导读与自检
-│       └── M2.md                  # M2 源码导读与自检
+│   └── PLAN.md
 ├── src/
 │   ├── index.ts                 # M0/M5 入口
 │   ├── llm/
@@ -101,20 +95,6 @@ pion/
 
 实际实现可根据代码规模合并文件；目录名不是公共 API。每次新增模块都要说明它解决的
 真实复杂度，避免为学习项目提前搭建空抽象。
-
-### 学习回顾文档约定
-
-从 M1 起，每个里程碑退出前都要在 [`docs/learning/README.md`](learning/README.md) 登记，
-并新增对应的 `M<阶段>.md`。M0 在这项规则建立前已经完成，基础内容暂由主文档承载。章节以
-真实实现为唯一依据，至少包含：
-
-- 本阶段解决的问题、状态/数据流和架构边界；
-- 关键源码与测试的稳定相对链接；
-- 与实现对应的 TypeScript/Node.js 基础回顾；
-- 自动验证、手动验收、Git 检查点和剩余限制；
-- 用于确认理解的自检题，不能只写 API 清单。
-
-章节完成不代表下一阶段自动开始；仍然遵守用户明确继续和里程碑暂停规则。
 
 ## 3. M0：项目基线与手册
 
@@ -219,9 +199,8 @@ adapter 内的推断形状解析并转换为内部事件。
   evidence，不把多工具或未来版本的所有 fragment 行为视为永久契约。
 - smoke 输出与测试产物未包含 API key、Authorization header 或完整请求，也未创建 session。
 
-M1 的实现、自动/live 验证和学习回顾已经完成，复习材料见
-[`docs/learning/M1.md`](learning/M1.md)。M1 已形成独立 Git 检查点；进入 M2 前已按暂停点
-等待用户明确继续。
+M1 的实现和自动/live 验证已经完成，并已形成独立 Git 检查点；进入 M2 前已按暂停点等待
+用户明确继续。
 
 ### 概念
 
@@ -281,7 +260,7 @@ S-02、S-15 的 port/adapter/wire/ToolSpec 分离可由测试证明，默认测�
 外发授权后实际运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、
 模型回答 package name/version 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，
 真实 DeepSeek continuation 成功。smoke wrapper 只允许精确读取 `package.json`，不能把结果扩大
-解释为其他工具已验证。M2 学习回顾见 [`docs/learning/M2.md`](learning/M2.md)，M3 尚未开始。
+解释为其他工具已验证。M2 已形成独立 Git 检查点，M3 尚未开始。
 
 #### DeepSeek provider preflight（强制复核）
 
@@ -420,8 +399,7 @@ Registry-owned `ToolDefinition`，先实现一个最小只读工具 `read_file` 
 S-03、S-05、S-06、S-12–S-15 的核心 loop/registry 契约由确定性测试覆盖；确认门不会绕过；
 S-12 的已知 secret 脱敏、unknown secret 的诚实边界、最小 `read_file` cwd lexical/realpath/
 nested deny 策略均已有测试；所有运行事件和 finalized message 语义清楚。M2 的实现、自动验证
-和 live smoke 均已完成；学习回顾见 [`docs/learning/M2.md`](learning/M2.md)，M3 尚未开始，
-退出前暂停。
+和 live smoke 均已完成并形成独立 Git 检查点；M3 尚未开始，退出前暂停。
 
 ## 6. M3：七个 coding 工具与资源限制
 

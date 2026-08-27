@@ -260,7 +260,7 @@ S-02、S-15 的 port/adapter/wire/ToolSpec 分离可由测试证明，默认测�
 外发授权后实际运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、
 模型回答 package name/version 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，
 真实 DeepSeek continuation 成功。smoke wrapper 只允许精确读取 `package.json`，不能把结果扩大
-解释为其他工具已验证。M2 已形成独立 Git 检查点，M3 尚未开始。
+解释为其他工具已验证。M2 已形成独立 Git 检查点；M3 已在后续阶段完成。
 
 #### DeepSeek provider preflight（强制复核）
 
@@ -320,7 +320,7 @@ DeepSeek adapter 内，并在 `done` 时聚合成 provider-independent `ToolCall
   `DEEPSEEK_MODEL` 可选。
 - offline `npm run check` 验证记录：117 个测试全部通过，且不读取 `.env`、不访问公网；上述
   `npm run smoke:agent` live 验证也已完成（2026-08-24，exit 0）。M2 的实现、自动验证和 live
-  验证、独立 Git 检查点 `363f025` 和学习回顾均已完成；M3 尚未开始。
+  验证、独立 Git 检查点 `363f025` 和学习回顾均已完成；M3 已在后续阶段完成。
 
 ### 概念
 
@@ -399,9 +399,23 @@ Registry-owned `ToolDefinition`，先实现一个最小只读工具 `read_file` 
 S-03、S-05、S-06、S-12–S-15 的核心 loop/registry 契约由确定性测试覆盖；确认门不会绕过；
 S-12 的已知 secret 脱敏、unknown secret 的诚实边界、最小 `read_file` cwd lexical/realpath/
 nested deny 策略均已有测试；所有运行事件和 finalized message 语义清楚。M2 的实现、自动验证
-和 live smoke 均已完成并形成独立 Git 检查点；M3 尚未开始，退出前暂停。
+和 live smoke 均已完成并形成独立 Git 检查点；随后经用户明确指示进入 M3。
 
 ## 6. M3：七个 coding 工具与资源限制
+
+### M3 实现与验证记录
+
+实现状态：七个工具、共享资源边界、统一 Registry 装配、自动验证和本地手动验收均已完成。
+`createCodingToolDefinitions` 共享一份 `WorkspacePathPolicy`，按固定顺序注册三个自动执行的
+只读工具和四个每次确认的副作用/外部动作工具；没有改变 Agent Loop 或 LLM Port API，也没有
+新增生产依赖。
+
+2026-08-27 最终运行 `env -u DEEPSEEK_API_KEY npm run check`，typecheck 与 196 个测试全部通过。
+验证只使用临时目录、子进程和本地 HTTP server，不读取项目 `.env`、不需要 API key、
+不访问公网。另以本地 Registry harness 观察七工具的 ToolSpec、确认目标、denied 无副作用、
+approved 执行、command timeout、同源重定向和跨源暂停；本阶段没有运行真实 DeepSeek 或
+公网 M3 smoke。此前 M2 live smoke 只允许 `read_file(package.json)`，不能扩大解释为 M3
+工具已由真实模型验证。M4 尚未开始。
 
 ### 概念
 

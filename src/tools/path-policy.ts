@@ -42,6 +42,11 @@ export interface WorkspacePathPolicyOptions {
   readonly cwd?: string;
 }
 
+export interface ResolveWorkspacePathOptions {
+  /** Permit a non-existent final path while still checking its full parent chain. */
+  readonly allowMissing?: boolean;
+}
+
 /**
  * Resolve local tool paths inside one trusted workspace.
  *
@@ -76,8 +81,13 @@ export class WorkspacePathPolicy {
     }
   }
 
-  /** Resolve and authorize a target path against the policy. */
-  async resolvePath(requestedPath: string, signal?: AbortSignal): Promise<ResolvedWorkspacePath> {
+  /** Resolve and authorize an existing target path against the policy. */
+  async resolvePath(
+    requestedPath: string,
+    signal?: AbortSignal,
+    options?: ResolveWorkspacePathOptions,
+  ): Promise<ResolvedWorkspacePath> {
+    const allowMissing = options?.allowMissing === true;
     throwIfAborted(signal);
     if (typeof requestedPath !== "string" || requestedPath.length === 0) {
       throw new WorkspacePathError("invalid_path", "path must be a non-empty string", requestedPath);
@@ -105,7 +115,7 @@ export class WorkspacePathPolicy {
     }
     assertAllowedPath(relative(this.realCwd, realPath), requestedPath);
 
-    if (!exists) {
+    if (!exists && !allowMissing) {
       throw new WorkspacePathError(
         "path_not_found",
         `path does not exist: ${requestedPath}`,
@@ -122,6 +132,14 @@ export class WorkspacePathPolicy {
     };
   }
 
+  /** Explicit write-oriented spelling for callers that should allow a missing leaf. */
+  async resolvePathForWrite(
+    requestedPath: string,
+    signal?: AbortSignal,
+  ): Promise<ResolvedWorkspacePath> {
+    return this.resolvePath(requestedPath, signal, { allowMissing: true });
+  }
+
 }
 
 function isWithin(root: string, target: string): boolean {
@@ -133,26 +151,31 @@ function isWithin(root: string, target: string): boolean {
 }
 
 function assertAllowedPath(relativePath: string, requestedPath: string): void {
+  if (isDeniedWorkspacePath(relativePath)) {
+    throw new WorkspacePathError(
+      "path_denied",
+      `path is denied by the workspace policy: ${requestedPath}`,
+      requestedPath,
+    );
+  }
+}
+
+/**
+ * Central deny predicate shared by read, list, grep and future write tools.
+ * The path must be relative to the relevant workspace root; its parent names
+ * are intentionally not considered, so a workspace named `.git` is usable.
+ */
+export function isDeniedWorkspacePath(relativePath: string): boolean {
+  if (typeof relativePath !== "string") {
+    return true;
+  }
   const segments = relativePath.split(/[\\/]+/u).filter((segment) => segment.length > 0);
   for (const segment of segments) {
     if (segment === ".git" || segment === ".env" || segment.startsWith(".env.")) {
-      throw new WorkspacePathError(
-        "path_denied",
-        `path is denied by the workspace policy: ${requestedPath}`,
-        requestedPath,
-      );
+      return true;
     }
   }
-
-  for (let index = 0; index + 1 < segments.length; index += 1) {
-    if (segments[index] === ".pion" && segments[index + 1] === "sessions") {
-      throw new WorkspacePathError(
-        "path_denied",
-        `path is denied by the workspace policy: ${requestedPath}`,
-        requestedPath,
-      );
-    }
-  }
+  return segments.some((segment, index) => segment === ".pion" && segments[index + 1] === "sessions");
 }
 
 interface RealPathResolution {

@@ -21,14 +21,15 @@ Pion 要同时满足两个目标：
 以及 agent、provider、coding-agent 和 UI 之间的职责分离。Pion 只借鉴设计问题和
 机制，不复刻实现，也不兼容 Pi 的公共 API。
 
-当前实现已完成 M2 的核心边界：内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent
-Loop、统一 Tool Registry、known-secret 脱敏和最小 `read_file`。生产 `read_file` 默认有
-256 KiB 的有限读取上限；M2 offline `npm run check` 的验证记录为 117 个测试全部通过。
-真实 Agent smoke 也已完成：2026-08-24 经用户明确外发授权运行
+当前实现已完成 M3：内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent Loop、统一 Tool
+Registry、known-secret 脱敏和七个 coding 工具都已落地。共享 helper 统一处理路径策略、
+abort/deadline、确定性遍历、原子写入和 bounded JSON；M3 offline `npm run check` 的验证记录
+为 196 个测试全部通过，并通过临时目录与本地 HTTP server 做了不访问公网的手动验收。
+本阶段没有运行真实 DeepSeek 或公网 smoke。此前 M2 的 Agent smoke 已完成：2026-08-24 经用户明确外发授权运行
 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name/version
 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek continuation
-成功。smoke wrapper 只允许精确读取 `package.json`，不能据此宣称其他工具已验证。M2 的实现、
-自动验证和 live 验证已完成，并已形成独立 Git 检查点 `363f025`；M3 尚未开始。
+成功。smoke wrapper 只允许精确读取 `package.json`，不能据此宣称 M3 工具已由真实模型验证。
+M2 已形成独立 Git 检查点 `363f025`；session、Coordinator 和正式 CLI 仍未实现。
 
 ## 2. 系统总览
 
@@ -209,8 +210,9 @@ provider 时应新增 adapter，而不是让 Agent Loop 出现 provider 分支�
 Registry 保存 Registry-owned `ToolDefinition`，并提供统一的执行入口。它组合 provider-facing
 `ToolSpec` 与必填确认策略、`execute` 函数和结果 limit；这些执行函数只存在 Registry 一侧，
 不会跨入 LLM Port。注册时对 confirmation policy 做严格运行时校验：缺失、非法 type、
-多余字段或缺失 `describeTarget` 都 fail-closed，绝不隐式补默认策略；当前 `read_file` 显式
-声明 `confirmation: { type: "never" }`：
+多余字段或缺失 `describeTarget` 都 fail-closed，绝不隐式补默认策略。M3 的
+`createCodingToolDefinitions` 创建一份共享 `WorkspacePathPolicy`，并按固定顺序装配七工具；
+三个只读工具显式使用 `never`，四个副作用/外部动作工具使用 `always`：
 
 ```text
 unknown args
@@ -226,19 +228,25 @@ execute(ctx, validatedArgs, signal)
 normalize bounded ToolResult
 ```
 
-统一入口是确认策略和错误标准化的唯一边界。具体工具只实现自己的 I/O：
+统一入口是确认策略、结构化错误、known-secret 脱敏和完整 ToolResult envelope 限制的唯一
+边界。工具内部 payload 默认先压缩到 24 KiB，Registry 再保证完整 envelope 不超过 64 KiB。
+具体工具只实现自己的 I/O：
 
-- 文件工具使用 `fs/promises`；
-- `grep` 负责遍历和匹配；
-- `run_command` 使用 Node 子进程能力；
-- `web_fetch` 使用 Node `fetch`，初始 URL 只允许 `http`/`https`，最多自动跟随 5 次同源
+- 文件工具使用 `fs/promises`；write/edit 通过同目录临时文件加 rename 原子替换，edit 在
+  任何写入前验证唯一精确匹配；
+- list/grep 共享确定性、symlink 不跟随、带 entry/file/byte limit 的文件树；`grep` 每次执行
+  只创建一个 worker，使 timeout 或 abort 能终止灾难性正则回溯；
+- `run_command` 使用 Node 子进程能力和有限 pipe；POSIX 通过独立进程组执行 TERM→KILL，
+  caller abort 与 deadline 使用 first-cause 语义，已知 provider secret 从子进程环境移除；
+- `web_fetch` 使用 Node streaming `fetch`，初始 URL 只允许无凭据的绝对 `http`/`https`，
+  最多自动跟随 5 次同源
   重定向；跨源或协议变化不请求目标，返回包含目标 URL 的结构化结果，要求模型发起新的
   tool call 重新确认。每个 redirect target 都重新校验协议。
 
 具体工具不读取 CLI 输入、不打印确认提示、不写 session，也不直接调用模型。
 
-M2 当前只把 `read_file` 注册到 Registry，生产默认有限读取上限为 256 KiB；它以 `O_NONBLOCK`
-打开目标，并在同一 handle 上 `fstat`，在读取前拒绝 FIFO 等非普通文件。M3 再接入其余自动读取/列举/搜索工具。所有
+M3 已把七工具接入同一 Registry；生产 `read_file` 默认有限读取上限为 256 KiB，并以
+`O_NONBLOCK` 打开目标、在同一 handle 上 `fstat`，在读取前拒绝 FIFO 等非普通文件。所有
 自动读取/列举/搜索工具（`read_file`、`list_directory`、`grep`）将相对或绝对目标规范化
 到启动 cwd，拒绝 cwd 外目标（含 symlink realpath escape），并默认拒绝直接读取/搜索
 `.env`、`.env.*`、`.pion/sessions/**`、`.git/**`。deny patterns 集中配置并测试；这只是
@@ -409,8 +417,9 @@ active run 的 abort 不得启动后续 tool call；正在执行的 fetch、子�
   calls 各有 finalized aborted/isError ToolResult，不再请求模型；
 - CLI 负责把错误类别映射到 stderr 和退出码。
 
-每个外部资源都有 timeout 和 size limit。初始默认值见 SPEC：模型/命令 60s、模型流和
-web response 1 MiB、web 30s、生产 `read_file` 256 KiB、完整 ToolResult envelope 64 KiB、
+每个外部资源都有 timeout 和 size limit。初始默认值见 SPEC：模型/命令 60s、grep 10s、
+模型流/命令原始合并输出/web response 1 MiB、web 30s、生产 `read_file` 与单个 grep 文件及
+write/edit 内容 256 KiB、工具 payload 24 KiB、完整 ToolResult envelope 64 KiB、
 RunDiagnostic message/causeCode 各 8 KiB、tool metadata 受集中字节上限约束、loop 20 turns。
 限制集中配置，不能由单个工具绕过。
 
@@ -447,7 +456,9 @@ Coordinator 在持久化成功后只发一个终态；持久化失败时只发 `
 文件工具测试覆盖 cwd 外路径、symlink realpath escape、`.env`/`.env.*`、`.pion/sessions/**`
 和 `.git/**` deny patterns。secret 测试断言已知 provider secret 被过滤/脱敏、不会进入
 日志，且明确未知 secret 不保证被隔离。web_fetch 的本地 HTTP 测试覆盖同源重定向成功、
-循环/超过 5 次停止、跨源停止且未请求目标。M2 offline 检查记录为 117 个测试全部通过；
+循环/超过 5 次停止、跨源停止且未请求目标。M3 offline 检查记录为 196 个测试全部通过，
+并以本地 Registry harness 完成七工具协议验收；默认检查与手动验收都不读取 `.env`、不要求
+API key、不访问公网。本阶段没有执行真实 DeepSeek M3 smoke。此前的
 `npm run smoke:agent` 仅显式 opt-in，只注册精确允许 `package.json` 的 smoke 专用
 `read_file` 包装定义，并以成功的 `tool_finished(read_file)` 和最终 `completed` 为通过条件。
 它不直接打印 raw `ToolResult`/`content`、key、认证 header、完整环境或 session，但会打印脱敏

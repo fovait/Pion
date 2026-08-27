@@ -20,11 +20,11 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库已实现并验证 M2 的核心运行时：provider-independent 的内部消息、`LLMPort`、
-`LLMEvent`、provider-facing `ToolSpec`、DeepSeek Chat Completions adapter、串行 Agent
-Loop、统一 Tool Registry、known-secret 脱敏和最小 `read_file`。生产 `read_file` 默认有
-256 KiB 的有限读取上限，并以 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取前拒绝 FIFO
-等非普通文件；adapter 支持真实 SSE 文本
+当前仓库已实现并验证 M3：provider-independent 的内部消息、`LLMPort`、`LLMEvent`、
+provider-facing `ToolSpec`、DeepSeek Chat Completions adapter、串行 Agent Loop、统一 Tool
+Registry、known-secret 脱敏，以及七个 coding 工具。生产 `read_file` 默认有 256 KiB 的有限
+读取上限，并以 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取前拒绝 FIFO 等非普通
+文件；adapter 支持真实 SSE 文本
 流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/协议错误和响应字节
 上限；Agent Loop 支持多轮 continuation、未知工具/坏参数/工具错误作为模型可见结果、
 `maxTurns`、确认期 abort 和 finalized tool-result 闭合。
@@ -33,16 +33,18 @@ DeepSeek continuation 在 adapter 边界把 finalized assistant tool calls 和 t
 为 provider wire message，并继续显式设置 `thinking.type=disabled`；streaming tool-call
 delta 的具体分片形状仍是 OpenAI-compatible 推断，不能当作 provider 永久承诺。
 
-M2 的 offline `npm run check` 验证记录为 117 个测试全部通过；默认检查不读取 `.env`、
-不需要 key 或公网。真实 provider smoke 也已完成：2026-08-24 经用户明确外发授权
+M3 的 offline `npm run check` 验证记录为 196 个测试全部通过；默认检查不读取 `.env`、
+不需要 key 或公网，并用临时目录与本地 HTTP server 验证文件、进程和网络边界。本阶段没有
+运行真实 DeepSeek 或公网 smoke。此前 M2 的真实 provider smoke 已完成：2026-08-24 经用户明确外发授权
 运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name
 为 `pion`、version 为 `0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek
 continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.json"`，不能把结果扩大解释
-为其他工具已验证。M2 的实现、自动验证和 live 验证已完成，并已形成独立 Git 检查点
-`363f025`；M3 尚未开始。
+为其他工具已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`；M3 的七工具实现和
+离线/本地验证已经完成。
 
-`src/index.ts` 仍是 M0 诊断入口。M2 当前只注册 `read_file`；其余六个 coding 工具、session、
-正式 one-shot CLI 和 REPL 尚未实现，因此不能据此宣称 V1 已经可用。
+`src/index.ts` 仍是 M0 诊断入口。M3 的七工具通过统一 factory 供后续 Coordinator 装配；
+session、Application Coordinator、正式 one-shot CLI 和 REPL 尚未实现，因此不能据此宣称
+V1 已经可用。
 
 ### 2.2 V1 目标
 
@@ -196,11 +198,12 @@ provider-facing `ToolSpec` 仅包含 `name`、`description` 和 `parameters` JSO
 Registry-owned `ToolDefinition` 组合/扩展 `ToolSpec`，另含必填的确认策略、`execute` 函数和
 结果大小限制。每个 definition 必须显式声明 `confirmation: { type: "never" }` 或
 `{ type: "always", describeTarget }`；Registry 注册时严格做运行时校验，缺失、非法 type、
-多余字段或缺失 `describeTarget` 都 fail-closed 并拒绝注册，不使用隐式默认值。当前
-`read_file` 明确声明 `confirmation: { type: "never" }`。LLM Port 只接收 readonly `ToolSpec[]`，永远不持有执行函数。M1 只定义和
-传递 `ToolSpec`；M2 已定义 `ToolDefinition`、Registry 和执行路径。来自模型的参数先作为
-`unknown` 接收，再运行时校验；不能只依赖 TypeScript 类型断言。M2 的 `read_file` 是当前
-唯一注册的真实工具，其余六个工具在 M3 接入同一 Registry。
+多余字段或缺失 `describeTarget` 都 fail-closed 并拒绝注册，不使用隐式默认值。三个只读工具
+显式声明 `confirmation: { type: "never" }`，四个副作用/外部动作工具显式声明 `always` 并
+提供 `describeTarget`。LLM Port 只接收 readonly `ToolSpec[]`，永远不持有执行函数。M1 只定义和
+传递 `ToolSpec`；M2 定义了 `ToolDefinition`、Registry 和执行路径；M3 的
+`createCodingToolDefinitions` 共享一份路径策略并按固定顺序装配七工具。来自模型的参数先
+作为 `unknown` 接收，再运行时校验；不能只依赖 TypeScript 类型断言。
 
 当前 `ToolResult.status` 是 `success`、`error`、`denied` 或 `aborted`；`truncated` 是与
 status 正交的布尔字段，表示结果内容是否在统一边界被截断，而不是另一种终态。
@@ -240,8 +243,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 ### 6.3 七个工具的 V1 行为
 
-以下是 V1 的完整工具契约。M2 当前只实现第一项 `read_file`；其余六项保持为 M3 的目标，
-不能在当前状态下当作可用能力。
+以下 V1 工具契约已经在 M3 的具体实现、统一 Registry 装配和自动测试中落地。它们仍是
+运行时模块；正式 CLI 和 session 集成分别属于 M5 和 M4。
 
 #### `read_file`
 
@@ -259,6 +262,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 - 输入：`path: string`、`content: string`。
 - 经确认后创建或覆盖文件，必要时创建父目录；输出路径和写入字节数。
+- content 上限为 256 KiB；写入采用同目录临时文件加 rename，覆盖已有普通文件时保留其
+  rwx 权限位，新文件遵循进程 umask。
 - 父目录无法创建、写入失败或 abort 时不把失败报告为成功。覆盖行为必须在确认提示
   中明显可见。
 
@@ -266,7 +271,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 - 输入：`path: string`、`old_text: string`、`new_text: string`。
 - 经确认后只允许唯一精确匹配并替换一次。
-- 不匹配或匹配多次时在写入前失败，保证不修改文件；输出替换结果和字节数。
+- 输入和结果都受 256 KiB 限制；不匹配或匹配多次时在写入前失败，保证不修改文件；
+  成功时同样原子替换并输出替换结果和字节数。
 
 #### `list_directory`
 
@@ -274,7 +280,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 - 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
   `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接列出默认拒绝。
 - 输出文件/子目录名称、类型和必要的有限元数据。
-- 默认跳过 `node_modules`、`.git` 等重量级目录；结果受大小限制。
+- 默认非递归；可选择递归。目录项按路径确定性排序，symlink 作为叶节点不跟随；默认跳过
+  `node_modules`，统一 deny 策略拒绝 `.git` 等受保护目录，并报告 skipped/truncated 原因。
 
 #### `grep`
 
@@ -282,27 +289,35 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 - 相对或绝对目标都先规范化到启动 cwd；cwd 外目标（包括 symlink realpath escape）和
   `.env`、`.env.*`、`.pion/sessions/**`、`.git/**` 直接搜索默认拒绝。
 - 输出匹配文件、行号和行内容；使用明确的正则/文本语义，非法 pattern 返回错误。
-- 搜索必须遵守超时、文件数量和输出大小限制，不因单个不可读文件崩溃。
+- 默认是大小写敏感的正则递归搜索；pattern 最多 1024 UTF-8 字节，默认最多检查 1000 个文件、
+  每文件读取 256 KiB、返回 200 个匹配行，每行文本最多 4096 UTF-8 字节。第一个匹配列按 1-based
+  Unicode code point 计数。
+- 正则在 worker 中运行；搜索遵守 10s timeout、abort 和输出限制，timeout/abort 会终止
+  worker，不因单个不可读、过大或非法 UTF-8 文件崩溃。
 
 #### `run_command`
 
 - 输入：`command: string`，可选 cwd 不得绕过确认。
-- 经确认后在当前用户权限下启动子进程，返回 stdout、stderr、退出码和是否超时。
-- 已知 provider secret（至少 `DEEPSEEK_API_KEY`）不默认传入子进程环境；命令输出返回
-  前在统一边界按已知 secret 值做替换脱敏。
-- 默认超时 60 秒；超时或 abort 时终止/回收子进程并返回结构化结果。
+- 经确认后用 shell 在当前用户权限下启动子进程，返回有限的 stdout、stderr、退出码和
+  signal；默认 timeout 为 60s，原始合并输出上限为 1 MiB，结构化 payload 上限为 24 KiB。
+- timeout/abort/输出超限会回收子进程；POSIX 使用独立进程组 TERM→KILL，Windows 只提供
+  较弱的单进程回收保证。
+- `DEEPSEEK_API_KEY` 及配置的已知 provider secret 默认不传入子进程环境，ToolResult 返回
+  前仍由 Registry 统一脱敏。
 - 命令可能读取环境变量或访问网络；项目不把它当作安全沙箱，确认提示必须展示完整
   command 和 cwd。
 
 #### `web_fetch`
 
 - 输入：`url: string`。
-- 初始 URL 只允许 `http`/`https`，最多自动跟随 5 次重定向；每个 redirect target 都重新
-  校验为 `http`/`https`。
+- 初始 URL 必须是无用户名/密码、无 fragment 的绝对 `http`/`https` URL，最多自动跟随
+  5 次重定向；每个 redirect target 都重新校验协议。
 - 只自动跟随同源重定向（scheme、host、port 均相同）；跨源或协议变化不请求目标，返回
   包含目标 URL 的结构化结果，要求模型发起新的 `web_fetch` tool call，从而重新经过
   `y/N` 确认。
-- 经确认后使用 Node `fetch`，返回状态码、响应文本和必要的响应元数据。
+- 经确认后使用 Node `fetch` 的 streaming body，返回最终 URL、状态码、content type、
+  响应文本和重定向记录；默认整体 timeout 为 30s，响应 body 上限为 1 MiB，结构化 payload
+  上限为 24 KiB。
 - 非 2xx、非法 URL、网络错误、超时和响应过大都返回清晰错误；V1 不承诺 HTML 转 Markdown。
 - 即使是只读意义上的 HTTP GET，也属于外部网络动作，始终需要确认。
 

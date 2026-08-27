@@ -7,6 +7,12 @@ import type {
   ToolSuccessResult,
 } from "../agent/messages.ts";
 import type { JsonSchema, ToolSpec } from "../llm/types.ts";
+import { ToolAbortError } from "./abort.ts";
+import {
+  DEFAULT_TOOL_PAYLOAD_MAX_BYTES,
+  JsonPayloadError,
+  serializeJsonPayload,
+} from "./output-limit.ts";
 import {
   createSecretRedactor,
   type SecretRedactor,
@@ -109,6 +115,26 @@ export class ToolExecutionAbortedError extends Error {
   constructor(message = "tool execution aborted") {
     super(message);
     this.name = "ToolExecutionAbortedError";
+  }
+}
+
+/**
+ * A concrete tool operation failure with model-visible structured details.
+ *
+ * Details are serialized only at the Registry boundary, redacted there, and
+ * then passed through the same complete 64 KiB ToolResult envelope limiter as
+ * every other result. Tool implementations should use this instead of
+ * embedding arbitrary JSON in an error message.
+ */
+export class ToolOperationError extends Error {
+  readonly code: string;
+  readonly details: unknown;
+
+  constructor(code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = "ToolOperationError";
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -329,6 +355,14 @@ export class ToolRegistry {
       if (isAbortLike(error)) {
         return createAbortedToolResult(normalizedCall, definition.maxResultBytes);
       }
+      if (error instanceof ToolOperationError) {
+        return this.errorResult(
+          normalizedCall,
+          errorCode(error),
+          this.serializeOperationError(error),
+          definition.maxResultBytes,
+        );
+      }
       return this.errorResult(
         normalizedCall,
         errorCode(error),
@@ -453,6 +487,26 @@ export class ToolRegistry {
       truncated: false,
     };
     return limitToolResultEnvelope(result, maxResultBytes) as ToolDeniedResult;
+  }
+
+  private serializeOperationError(error: ToolOperationError): string {
+    const message = this.redact(error.message);
+    if (error.details === undefined) {
+      return JSON.stringify({ message });
+    }
+
+    try {
+      const details = serializeJsonPayload(
+        redactStructuredValue(error.details, this.redact),
+        DEFAULT_TOOL_PAYLOAD_MAX_BYTES,
+      );
+      return JSON.stringify({ message, details: JSON.parse(details) as unknown });
+    } catch (cause: unknown) {
+      const details = cause instanceof JsonPayloadError
+        ? { truncated: true, code: cause.code }
+        : { truncated: true, code: "payload_not_serializable" };
+      return JSON.stringify({ message, details });
+    }
   }
 }
 
@@ -805,7 +859,39 @@ function errorCode(error: unknown): string {
 
 function isAbortLike(error: unknown): boolean {
   return error instanceof ToolExecutionAbortedError
+    || (error instanceof ToolAbortError && error.cause === "caller")
     || (error instanceof Error && error.name === "AbortError");
+}
+
+function redactStructuredValue(
+  value: unknown,
+  redact: SecretRedactor,
+  seen = new WeakSet<object>(),
+): unknown {
+  if (typeof value === "string") {
+    return redact(value);
+  }
+  if (typeof value === "bigint") {
+    return `${value.toString()}n`;
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const output = value.map((item) => redactStructuredValue(item, redact, seen));
+    seen.delete(value);
+    return output;
+  }
+  const output: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const [key, item] of Object.entries(value)) {
+    output[redact(key)] = redactStructuredValue(item, redact, seen);
+  }
+  seen.delete(value);
+  return output;
 }
 
 function errorMessage(error: unknown): string {

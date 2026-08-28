@@ -21,8 +21,9 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库已完成 M3：M1/M2 的模型与 Agent Loop 边界之上，七个 coding 工具已经接入同一
-Tool Registry，并通过离线自动验证和不访问公网的本地手动验收：
+当前仓库已完成 M4：M1–M3 的模型、Agent Loop 与七工具边界之上，项目内线性 JSONL
+Session Store 和最小 Application Coordinator 已经落地，并通过离线自动验证和不访问公网的
+本地手动验收：
 
 - `src/index.ts` 只读取 `package.json`、展示基础 Node/TypeScript 行为，并判断
   `DEEPSEEK_API_KEY` 是否存在；它仍是 M0 诊断入口，不是正式 CLI。
@@ -56,6 +57,18 @@ Tool Registry，并通过离线自动验证和不访问公网的本地手动验�
 - 每个 `ToolDefinition` 都必须显式声明 confirmation policy；Registry 注册时严格运行时校验，
   缺失或非法策略 fail-closed。三个只读工具显式使用 `never`，四个副作用/网络工具显式使用
   `always` 并提供确认目标。
+- 已实现版本化 Session Store：每个 finalized `AgentMessage` 写成一条
+  `{version: 1, type: "message", message}` JSONL record；session id 使用安全文件名格式，单条
+  record 上限 2 MiB，加载时严格拒绝坏 JSON、坏 UTF-8、未知字段/版本、非法消息以及悬空、
+  乱序、重复的 tool-call/result 关联。
+- Session Store 默认位于真实启动 cwd 的 `.pion/sessions/`，逐级拒绝 symlink 和错误文件
+  类型；创建目录/文件时请求 `0700`/`0600`。它只保证单 Store 实例单在途操作和单批 append，
+  不承诺跨进程锁、进程崩溃原子性或 OS 沙箱；路径检查与实际 `open()` 之间仍存在
+  trusted-local-repository 威胁模型下的 TOCTOU 窗口。
+- 已实现最小 Application Coordinator：有 session 时先恢复历史，仅空历史采用 seed；三种
+  Loop outcome 都先追加本次 finalized messages，再发唯一 `run_completed`、`run_failed` 或
+  `run_aborted`。load/append 失败只产生 `run_failed(session_error)`；append 失败保留不含消息
+  正文的脱敏原 outcome 摘要。无 session 时完全跳过存储。
 - `npm run smoke:deepseek` 是 M1 的显式教学入口，能加载项目内 `.env` 做真实文本流；
   `--tool` 只观察模型提出的无副作用 tool call，不执行函数。
 - `npm run smoke:agent` 是 M2 的显式 live Agent Loop 入口：默认要求模型先读取
@@ -68,12 +81,13 @@ Tool Registry，并通过离线自动验证和不访问公网的本地手动验�
   `npm run smoke:agent` exit 0，观察到 `[tool read_file success]`、模型回答 package name
   `pion` / version `0.1.0` 和 `run: completed`；未创建 session，未见 key。真实 DeepSeek
   continuation 成功。读取范围仍严格限制为 `package.json`，不能把该结果扩大解释为其他工具已验证。
-- 尚未实现 session 恢复、Application Coordinator、正式 one-shot CLI 或交互式 REPL，因此
-  七工具目前是可组合的运行时模块，还不是面向最终用户的完整 CLI，不能把 V1 宣称为已完成。
-- M3 offline 检查记录为 `npm run check` 的 196 个测试全部通过；默认不加载 `.env`、不需要
-  API key、不访问公网。本阶段另用临时目录和本地 HTTP server 做了手动协议验收；没有运行
-  真实 DeepSeek 或公网 M3 smoke。上面的 M2 live smoke 仍只证明受限的 `read_file(package.json)`
-  continuation，不能扩大解释为七工具已由真实模型调用。
+- 尚未实现正式 one-shot CLI 或交互式 REPL；`src/index.ts` 仍是 M0 诊断入口，因此当前是可
+  组合的 M4 runtime，不是面向最终用户的完整 CLI，不能把 V1 宣称为已完成。
+- M4 offline 检查记录为 `npm run check` 的 224 个测试全部通过；默认不加载 `.env`、不需要
+  API key、不访问公网。M4 用临时项目、真实 JSONL Store、Scripted LLM 和 fake 只读 Registry
+  完成工具调用、落盘、重建恢复与继续对话验收；没有运行真实 DeepSeek 或公网 M4 smoke。
+  上面的 M2 live smoke 仍只证明受限的 `read_file(package.json)` continuation，不能扩大解释
+  为七工具或 session 已由真实模型调用。
 
 因此，本文档中的 V1 是目标规格和验收标准，不是当前功能清单。每完成一个里程碑，都会
 先验证，再由用户明确继续下一阶段。
@@ -112,7 +126,7 @@ V1 面向可信的本地仓库，单进程、单用户、单 DeepSeek provider�
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，分阶段路线见
 [`docs/PLAN.md`](docs/PLAN.md)。
 
-## 快速开始（M3）
+## 快速开始（M4）
 
 需要 Node.js `>=22.19.0`。在项目根目录执行：
 
@@ -136,8 +150,9 @@ npm run smoke:agent
 实际执行只读 `read_file`，但不会直接打印 raw `ToolResult`/`content`、key、认证 header、完整
 环境或 session；它会打印经过脱敏的模型回答，因此模型可能引用允许外发的 `package.json`
 内容。只有成功的 `read_file` `tool_finished` 且 run 为 `completed` 才通过，否则命令以非零退出。
-这些 live 命令仍是 M1/M2 的受限教学入口，不会调用 M3 新增的六个工具。M3 七工具当前通过
-源码、测试和本地验收 harness 使用；正式 CLI/REPL 和 session 恢复仍属于后续里程碑。
+这些 live 命令仍是 M1/M2 的受限教学入口，不会调用 M3 新增的六个工具，也不会创建 M4
+session。七工具、Session Store 和 Coordinator 当前通过源码、测试与本地验收 harness 使用；
+正式 CLI/REPL 属于 M5。
 
 ## 学习方式
 

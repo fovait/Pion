@@ -82,7 +82,11 @@ pion/
 │   │   └── web-fetch.ts          # M3
 │   ├── session/
 │   │   ├── types.ts              # M4
+│   │   ├── validation.ts         # M4
 │   │   └── store.ts              # M4
+│   ├── application/
+│   │   ├── events.ts             # M4：application terminal events
+│   │   └── coordinator.ts        # M4：session/loop/terminal 编排
 │   └── cli/
 │       ├── args.ts               # M5
 │       ├── repl.ts               # M5
@@ -415,7 +419,7 @@ nested deny 策略均已有测试；所有运行事件和 finalized message 语�
 不访问公网。另以本地 Registry harness 观察七工具的 ToolSpec、确认目标、denied 无副作用、
 approved 执行、command timeout、同源重定向和跨源暂停；本阶段没有运行真实 DeepSeek 或
 公网 M3 smoke。此前 M2 live smoke 只允许 `read_file(package.json)`，不能扩大解释为 M3
-工具已由真实模型验证。M4 尚未开始。
+工具已由真实模型验证。此后 M4 已在独立任务契约下完成，M3 的范围和检查点保持不变。
 
 ### 概念
 
@@ -477,6 +481,30 @@ stdio/exit/kill、`fetch` 的 response body、Promise cleanup、临时目录与�
 
 ## 7. M4：项目内线性 JSONL Session
 
+### M4 实现与验证记录
+
+实现状态：版本化 JSONL record、严格消息/因果校验、项目内 Session Store、最小 Application
+Coordinator、独立 application terminal event 和 no-session 装配接口均已完成。实现没有修改
+Agent Loop、LLM Port、七工具、DeepSeek、CLI、构建配置或生产依赖。
+
+Session record 固定为 `{version: 1, type: "message", message: AgentMessage}`；单条原始 UTF-8
+上限 2 MiB。Store 使用真实 cwd、受限 session id、逐级 `lstat`/可用时 no-follow、fatal UTF-8
+逐行加载、`0700`/`0600` best-effort 权限和单实例单在途操作。它只用一次 LF 结尾 payload
+追加已验证闭合的批次，不提供跨进程锁、crash atomicity 或事务保证；路径检查与 `open()`
+之间的 TOCTOU 仍属于 trusted-local 威胁模型的已知限制。
+
+Coordinator 已实现 `load → runAgentLoop → appendBatch → terminal` 顺序：仅空历史采用 seed，
+三种 Loop outcome 均先持久化 `result.messages.slice(loaded.length)`；session 失败只产生
+`run_failed(session_error)`，append 失败保留脱敏且不含 messages 的原 outcome 摘要。Loop 在
+初始消息构造前配置失败时可能返回空 messages，Coordinator 不重建 seed/user，这是当前
+`RunResult` 边界的已知限制。
+
+2026-08-28 最终运行 `env -u DEEPSEEK_API_KEY npm run check`，typecheck 与 224 个测试全部
+通过。M4 集成验收使用临时真实 cwd、真实 JSONL Store、Scripted LLM 和 fake 只读 Registry：
+完成 assistant/tool/assistant 工具闭环，检查 delta/provider wire 不落盘，重建 Store 后带
+userMessage 恢复继续，并验证每次 append 先于唯一终态。测试不读取项目 `.env`、不使用 API
+key、不访问公网；没有运行真实 DeepSeek 或公网 M4 smoke。
+
 ### 概念
 
 学习状态持久化、JSON 序列化、追加写入、版本化记录、恢复和数据边界。核心原则是：只
@@ -505,8 +533,9 @@ user），再发唯一终态；存储失败只能是 `run_failed(session_error)`
 
 ### TypeScript / Node.js 知识点
 
-JSON 序列化/反序列化的 `unknown` 校验、逐行解析、`fs/promises` 追加写入、目录创建、
-原子/部分写入思考、资源关闭、版本迁移的最小策略。
+JSON 序列化/反序列化的 `unknown` narrowing、判别联合、pending queue、fatal `TextDecoder`、
+异步迭代、`fs/promises` 的 `open`/`lstat`/`realpath`/`chmod`、文件 handle 与 stream 资源关闭、
+UTF-8 字节上限、追加写入和部分写入思考，以及版本迁移的最小策略。
 
 ### 自动验证
 
@@ -531,8 +560,9 @@ JSON 序列化/反序列化的 `unknown` 校验、逐行解析、`fs/promises` �
 
 ### 退出条件
 
-S-07、S-12、S-13 的路径、格式、恢复、敏感信息、终态和 finalized-only 行为通过临时目录测试；用户明确
-继续后进入 M5。退出前暂停。
+S-07、S-12、S-13 的路径、格式、恢复、敏感信息、终态和 finalized-only 行为已通过临时目录
+与跨 run 恢复测试；四份主文档和本地学习回顾已同步。M4 完成后暂停，只有用户再次明确
+“继续”才进入 M5。
 
 ## 8. M5：CLI / REPL 产品化
 
@@ -543,8 +573,8 @@ S-07、S-12、S-13 的路径、格式、恢复、敏感信息、终态和 finali
 
 ### 架构位置
 
-实现 CLI/REPL 与 Application Coordinator：解析模式、加载/禁用 session、展示事件、
-提供确认 callback，并把 Ctrl+C 转为 active run abort 或 idle exit。Coordinator 是唯一
+在现有 Application Coordinator 之上实现 CLI/REPL：解析模式、选择/禁用 session、展示事件、
+提供确认 callback，并把 Ctrl+C 转为 active run abort 或 idle exit。Coordinator 继续作为唯一
 application-level terminal event owner；active run 的 completed/failed/aborted outcome 都
 先持久化 finalized messages，再发唯一终态，存储失败覆盖为 `run_failed(session_error)`。
 

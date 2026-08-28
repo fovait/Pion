@@ -20,9 +20,10 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库已实现并验证 M3：provider-independent 的内部消息、`LLMPort`、`LLMEvent`、
+当前仓库已实现并验证 M4：provider-independent 的内部消息、`LLMPort`、`LLMEvent`、
 provider-facing `ToolSpec`、DeepSeek Chat Completions adapter、串行 Agent Loop、统一 Tool
-Registry、known-secret 脱敏，以及七个 coding 工具。生产 `read_file` 默认有 256 KiB 的有限
+Registry、known-secret 脱敏、七个 coding 工具、线性 JSONL Session Store 和最小
+Application Coordinator。生产 `read_file` 默认有 256 KiB 的有限
 读取上限，并以 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取前拒绝 FIFO 等非普通
 文件；adapter 支持真实 SSE 文本
 流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/协议错误和响应字节
@@ -33,18 +34,19 @@ DeepSeek continuation 在 adapter 边界把 finalized assistant tool calls 和 t
 为 provider wire message，并继续显式设置 `thinking.type=disabled`；streaming tool-call
 delta 的具体分片形状仍是 OpenAI-compatible 推断，不能当作 provider 永久承诺。
 
-M3 的 offline `npm run check` 验证记录为 196 个测试全部通过；默认检查不读取 `.env`、
-不需要 key 或公网，并用临时目录与本地 HTTP server 验证文件、进程和网络边界。本阶段没有
-运行真实 DeepSeek 或公网 smoke。此前 M2 的真实 provider smoke 已完成：2026-08-24 经用户明确外发授权
+M4 的 offline `npm run check` 验证记录为 224 个测试全部通过；默认检查不读取 `.env`、
+不需要 key 或公网，并用临时目录、本地 HTTP server、真实 JSONL 文件、Scripted LLM 和 fake
+Registry 验证文件、进程、网络、持久化、恢复和终态边界。M4 没有运行真实 DeepSeek 或公网
+smoke。此前 M2 的真实 provider smoke 已完成：2026-08-24 经用户明确外发授权
 运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name
 为 `pion`、version 为 `0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek
 continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.json"`，不能把结果扩大解释
-为其他工具已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`；M3 的七工具实现和
-离线/本地验证已经完成。
+为其他工具已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`，M3 检查点为
+`4af4666`；M4 的 Session Store、Coordinator 和离线/本地验证已经完成。
 
-`src/index.ts` 仍是 M0 诊断入口。M3 的七工具通过统一 factory 供后续 Coordinator 装配；
-session、Application Coordinator、正式 one-shot CLI 和 REPL 尚未实现，因此不能据此宣称
-V1 已经可用。
+`src/index.ts` 仍是 M0 诊断入口。M3 的七工具通过统一 factory 暴露，M4 的 Store 与
+Coordinator 仍只由源码、测试和本地 harness 直接装配；正式 one-shot CLI 和 REPL 尚未实现，
+因此不能据此宣称 V1 已经可用。
 
 ### 2.2 V1 目标
 
@@ -181,9 +183,9 @@ Agent Loop 只返回内部 `RunResult`（例如 completed、failed、aborted 及
 - `assistant`：模型文本和/或结构化 tool calls。
 - `tool`：对应某个 tool call 的结构化结果。
 
-每个 tool call/result 都带稳定的 `toolCallId`；消息序列保持因果顺序。内部消息允许
-带 `metadata`，但 metadata 不得主动记录 API key、完整 `process.env`、认证 header 或其他
-provider secret。ToolResult 可能携带仓库内容、命令/网页输出及未知敏感数据；统一边界
+每个 tool call/result 都带稳定的 `toolCallId`；消息序列保持因果顺序。M4/V1 当前内部消息
+不包含通用 `metadata` 字段，严格 session loader 会拒绝未知字段；未来如需 metadata，必须先
+扩展 AgentMessage 和版本化 session 契约。ToolResult 可能携带仓库内容、命令/网页输出及未知敏感数据；统一边界
 必须对当前进程已配置的已知 provider secret 值做一致替换脱敏，不能声称未知 secret 已
 被隔离。
 
@@ -243,8 +245,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 ### 6.3 七个工具的 V1 行为
 
-以下 V1 工具契约已经在 M3 的具体实现、统一 Registry 装配和自动测试中落地。它们仍是
-运行时模块；正式 CLI 和 session 集成分别属于 M5 和 M4。
+以下 V1 工具契约已经在 M3 的具体实现、统一 Registry 装配和自动测试中落地。M4 已把这些
+消息/结果形状接入 session 恢复与终态持久化；正式 CLI 属于 M5。
 
 #### `read_file`
 
@@ -329,8 +331,15 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 ## 7. Session 契约
 
 - 默认目录：当前项目内 `.pion/sessions/`；不得默认写入用户 home 目录。
-- 格式：版本化的线性 JSONL。每行是一个带 `version` 和 `type` 的记录；V1 只支持
-  `message` 记录和必要的 session metadata。
+- 格式：版本化的线性 JSONL。M4/V1 每行精确为
+  `{ "version": 1, "type": "message", "message": AgentMessage }`；不支持额外 metadata
+  record，未知/缺失字段和未知版本/type 都是 `session_error`。
+- session id 必须匹配 `[A-Za-z0-9][A-Za-z0-9_-]{0,127}`；默认使用随机 UUID。路径基于真实
+  启动 cwd，逐级拒绝 `.pion`、`sessions` 或目标文件为 symlink/错误类型；新目录/文件请求
+  `0700`/`0600`，权限收紧和 no-follow 能力按平台 best effort。路径检查与实际 `open()` 之间
+  的 TOCTOU 不在 V1 防御范围内，只能在 trusted local repository 威胁模型下使用。
+- 每条 record 的原始 UTF-8 上限为 2 MiB；加载使用 fatal UTF-8 解码，接受 LF、CRLF 和合法的
+  无尾换行最后一条，拒绝空记录、损坏 JSON 和超限记录。
 - 追加顺序：`system`/`user`/`assistant`/`tool` 等 finalized messages 按发生顺序追加；
   不记录 streaming delta、临时确认提示或未完成的 assistant message。
 - 对 assistant tool-call message，必须按因果顺序追加恰好一个对应 finalized ToolResult；
@@ -339,6 +348,16 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
   不能静默丢弃历史。
 - 恢复时校验每个 assistant tool call 与 ToolResult 的一一对应关系；悬空或重复关联都是
   `session_error`，不得静默加载后发送给 provider。
+- Store 必须先成功 `load()` 才允许 `appendBatch()`；一个 Store 实例同一时间只允许一个
+  load/append 操作。一个闭合批次序列化成单个 LF 结尾 append payload；这不提供跨 Store/
+  跨进程锁、进程崩溃原子性或事务保证，写入失败后的 Store fail-closed。
+- Coordinator 有 Store 时先加载；仅空历史采用 seed messages。它把 Loop 返回完整历史中
+  `loaded.length` 之后的 finalized messages 作为本次追加批次。completed/failed/aborted
+  都先等待追加完成，再发唯一 application terminal event；load/append 失败只发
+  `run_failed(session_error)`，append 失败还保留不含消息正文的脱敏原 outcome 摘要。
+- 无 Store 时完全跳过 load/append。若 Loop 在构建初始消息之前因配置错误返回空 messages，
+  Coordinator 不重建 seed/user，追加空批次；这是 M4 依赖当前 `RunResult` 完整历史形状的
+  已知限制。
 - V1 只有线性历史，不支持树、分支、合并或自动 compaction。
 - Pion 不主动记录 `DEEPSEEK_API_KEY`、完整 `process.env`、认证 header、provider secret
   或配置快照；已知 provider secret 值在 ToolResult、message 和 session 边界统一替换脱敏，
@@ -412,10 +431,11 @@ Pion V1 是 trusted local repository 工具，不是沙箱：
 事件必须带 run 标识和必要的 tool call 标识；delta 事件可高频产生但不落盘。当前 Loop 将
 事件监听器抛错视为 observer failure，在 Loop 内统一转换为 `internal_error` 的 failed
 `RunResult`，并完成必要的工具结果闭合；不能把该异常交给 Coordinator，也不能让一个 UI
-listener 破坏工具/消息核心状态。
-`run_completed`、`run_failed`、`run_aborted` 不属于 M2 `RunEvent`；它们是未来
-Application Coordinator 在持久化边界之后各发一次的 application-level terminal event。
-Agent Loop 当前只返回内部 `RunResult` 和上述非终态流事件。
+listener 破坏工具/消息核心状态。事件 listener 是同步观察边界；返回 Promise 属于 observer
+contract violation，不能把 async listener 当作排队/背压机制。
+`run_completed`、`run_failed`、`run_aborted` 不属于 M2 `RunEvent`；M4 以独立的
+`ApplicationTerminalEvent` 联合表达，并由 Application Coordinator 在持久化边界之后发出
+唯一一次。Agent Loop 仍只返回内部 `RunResult` 和上述非终态流事件。
 
 错误至少按以下类别区分：
 
@@ -446,7 +466,9 @@ Agent Loop 当前只返回内部 `RunResult` 和上述非终态流事件。
   无后续模型请求；session 因果顺序完整且可恢复。
 - session 测试：使用临时目录，验证版本化 JSONL、只保存 finalized messages、恢复、坏行
   和敏感字段边界；断言 assistant tool-call 与 ToolResult 一一对应，悬空/重复记录为
-  `session_error`；断言已知 provider secret 被过滤/脱敏，也断言未知 secret 不被声称为已隔离。
+  `session_error`；断言已知 provider secret 被过滤/脱敏，也断言未知 secret 不被声称为已
+  隔离。Coordinator 集成测试必须重建 Store 后继续对话，并验证 delta/provider wire 字段不
+  落盘、三种 outcome 的持久化先于唯一终态以及 session failure 覆盖原终态。
 - CLI 测试：使用可控 stdin/stdout/stderr，验证模式、Ctrl+C 和退出码。
 - 文件工具测试：使用临时目录覆盖 cwd 外路径、symlink realpath escape，以及 `.env`、
   `.env.*`、`.pion/sessions/**`、`.git/**` deny patterns。

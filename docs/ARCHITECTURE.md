@@ -21,15 +21,17 @@ Pion 要同时满足两个目标：
 以及 agent、provider、coding-agent 和 UI 之间的职责分离。Pion 只借鉴设计问题和
 机制，不复刻实现，也不兼容 Pi 的公共 API。
 
-当前实现已完成 M3：内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent Loop、统一 Tool
-Registry、known-secret 脱敏和七个 coding 工具都已落地。共享 helper 统一处理路径策略、
-abort/deadline、确定性遍历、原子写入和 bounded JSON；M3 offline `npm run check` 的验证记录
-为 196 个测试全部通过，并通过临时目录与本地 HTTP server 做了不访问公网的手动验收。
-本阶段没有运行真实 DeepSeek 或公网 smoke。此前 M2 的 Agent smoke 已完成：2026-08-24 经用户明确外发授权运行
+当前实现已完成 M4：内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent Loop、统一 Tool
+Registry、known-secret 脱敏、七个 coding 工具、线性 JSONL Session Store 和最小 Application
+Coordinator 都已落地。共享 helper 统一处理路径策略、abort/deadline、确定性遍历、原子写入
+和 bounded JSON；M4 offline `npm run check` 的验证记录为 224 个测试全部通过，并通过临时
+目录、本地 HTTP server 和真实 JSONL 恢复场景做了不访问公网的验收。M4 没有运行真实
+DeepSeek 或公网 smoke。此前 M2 的 Agent smoke 已完成：2026-08-24 经用户明确外发授权运行
 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name/version
 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek continuation
-成功。smoke wrapper 只允许精确读取 `package.json`，不能据此宣称 M3 工具已由真实模型验证。
-M2 已形成独立 Git 检查点 `363f025`；session、Coordinator 和正式 CLI 仍未实现。
+成功。smoke wrapper 只允许精确读取 `package.json`，不能据此宣称 M3 工具或 M4 session 已
+由真实模型验证。M2 已形成独立 Git 检查点 `363f025`，M3 检查点为 `4af4666`；正式 CLI
+仍未实现。
 
 ## 2. 系统总览
 
@@ -113,6 +115,10 @@ Coordinator 是应用编排层，负责：
   terminal event；持久化失败只能转成 `run_failed(session_error)`，保留原 Loop outcome
   作为诊断原因。持久化的 assistant tool-call message 必须与 finalized ToolResult 一一
   对应。
+- 有 Store 时先恢复历史，仅空历史采用 seed；Loop 返回后以加载历史长度切出本次新增的
+  finalized messages。无 Store 时完全跳过 load/append。
+- 使用独立的 `ApplicationTerminalEvent` 联合，不把终态加入 Agent Loop 的 `RunEvent`；事件
+  observer 与 Loop 一致，必须同步完成，不能被当作异步队列。
 
 Coordinator 不实现 `while` 循环；这样可以让 Agent Loop 在没有终端的测试中运行。
 
@@ -257,19 +263,25 @@ M3 已把七工具接入同一 Registry；生产 `read_file` 默认有限读取�
 Session Store 只认识内部 finalized messages 和版本化记录：
 
 ```text
-AgentMessage[] ──serialize──→ JSONL record
-JSONL record ──validate──→ AgentMessage[]
+AgentMessage[] ──redact + validate──→ {version: 1, type: "message", message}
+JSONL records ──fatal UTF-8 + strict validate──→ AgentMessage[]
 ```
 
-它默认写入项目内 `.pion/sessions/`，采用线性追加，不实现树、分支、compaction 或
-自动摘要。它不主动记录 `process.env` 快照、key、认证 header 或 provider 请求体；已知
-provider secret 在 ToolResult、message 和 session 边界统一替换脱敏，且不写入日志。由于
-ToolResult 可能包含仓库内容、命令/网页输出及未知敏感数据，session 必须视为本地敏感数据。
+`types.ts` 固定 record、Store 和 `session_error`；`validation.ts` 从 `unknown` 严格恢复四种
+消息与四种 ToolResult，并以 pending queue 验证 tool-call/result 的顺序闭合；`store.ts`
+负责真实 cwd、路径类型、2 MiB 单 record 上限、JSONL 流式加载和单批追加。
+
+它默认写入项目内 `.pion/sessions/`，采用线性追加；session id 是受限文件名，目录/文件创建
+请求 `0700`/`0600`。同一 Store 实例只允许一个在途 load/append，批次用一次 LF 结尾 payload
+追加；这些约束不等于跨进程锁、crash atomicity、事务或 OS 沙箱。Store 不实现树、分支、
+compaction 或自动摘要；目录/目标检查与实际 `open()` 之间仍有 trusted-local 威胁模型下的
+TOCTOU 窗口。它也不主动记录 `process.env` 快照、key、认证 header 或 provider 请求
+体；已知 provider secret 在 ToolResult、message 和 session 边界统一替换脱敏。ToolResult
+仍可能包含仓库内容、命令/网页输出及未知敏感数据，因此 session 必须视为本地敏感数据。
 
 ## 4. 内部数据模型
 
-具体接口会在实现阶段按学习节奏落地，以下是必须保持的语义，而不是要求一次性建成的
-最终类型文件。
+M1–M4 已按学习节奏落地以下内部接口；后续阶段必须保持这些语义边界。
 
 ### 4.1 AgentMessage
 
@@ -319,7 +331,7 @@ tool_denied
 事件带 `runId`；与工具有关的事件带 `toolCallId`。事件是观察，不是 session 数据；尤其
 不能因为收到了 `assistant_delta` 就追加一行半成品消息。Agent Loop 只返回内部
 `RunResult` 和非终态事件；`run_completed`、`run_failed`、`run_aborted` 不属于这个联合，
-由未来的 Coordinator 在持久化边界之后各发一次。确认期 abort 不发 `tool_denied`，而是
+由 M4 Coordinator 在持久化边界之后发出唯一一次。确认期 abort 不发 `tool_denied`，而是
 为当前及所有尚未开始的 tool calls 生成 finalized aborted ToolResult。
 
 ## 5. 确认门与副作用边界
@@ -356,28 +368,33 @@ finalized tool result 仍然进入 Agent Loop，让模型决定解释、换方�
 一次有 session 的 run：
 
 ```text
-open/create .pion/sessions/<id>.jsonl
+resolve .pion/sessions/<id>.jsonl under the real cwd
       ↓
-load + validate existing records
+load + validate existing records (missing session is an empty history)
       ↓
-append user message in memory
+use seed only for empty history; append user message in memory
       ↓
 run loop; only finalized messages become durable
       ↓
-at the persistence boundary, append all persistable finalized messages
-from this run, including the user message, in causal order
+slice RunResult.messages after loaded.length
+and append that closed finalized batch in causal order
       ↓
 session success → Coordinator emits the one terminal event
 session failure → only run_failed(session_error), preserving original outcome
 ```
 
-实现时需要明确「run 失败时哪些已经 finalized 的消息可写入」；V1 至少要把本次 run
-已经 finalized 且可持久化的消息（含 user）按因果顺序追加，不能写入未完成的 delta，也
+M4 把 completed/failed/aborted 时 `RunResult.messages` 中加载历史之后的部分视为本次已
+finalized 且可持久化的消息（含 user），按因果顺序追加；不能写入未完成的 delta，也
 不能把失败伪装为成功。completed/failed/aborted 都先走这个持久化边界；no-session 跳过
 存储。每个 finalized assistant tool-call message 必须恰有一个对应 finalized ToolResult，
 包括确认期为尚未开始 call 生成的 `status: "aborted"`/`isError: true` 结果；load 时发现
 悬空或重复关联必须是 `session_error`，不能静默发送给 provider，也不能先发 completed/
 aborted 再补发 failed。
+
+如果 Loop 在构建初始消息之前因配置错误返回空 `messages`，Coordinator 不从输入重建
+seed/user，只追加空批次。这保持“只持久化 Loop 明确认定为 finalized 的消息”，代价是 M4
+依赖当前 `RunResult` 的“完整上下文 + 按加载长度切片”形状；未来若改变 Loop 初始消息语义，
+必须重新审查这个边界。
 
 `.pion/sessions/` 已列入项目 `.gitignore`，避免把运行时历史默认纳入 Git。session
 不主动记录 key/env/header，但仍可能包含源代码片段、命令/网页输出及未知敏感数据；用户
@@ -458,7 +475,9 @@ Coordinator 在持久化成功后只发一个终态；持久化失败时只发 `
 日志，且明确未知 secret 不保证被隔离。web_fetch 的本地 HTTP 测试覆盖同源重定向成功、
 循环/超过 5 次停止、跨源停止且未请求目标。M3 offline 检查记录为 196 个测试全部通过，
 并以本地 Registry harness 完成七工具协议验收；默认检查与手动验收都不读取 `.env`、不要求
-API key、不访问公网。本阶段没有执行真实 DeepSeek M3 smoke。此前的
+API key、不访问公网。M4 在此基础上把完整检查扩展为 224 个测试，并以真实 JSONL Store +
+Scripted LLM 验证落盘、重建恢复、继续对话和终态顺序。本阶段没有执行真实 DeepSeek M3/M4
+smoke。此前的
 `npm run smoke:agent` 仅显式 opt-in，只注册精确允许 `package.json` 的 smoke 专用
 `read_file` 包装定义，并以成功的 `tool_finished(read_file)` 和最终 `completed` 为通过条件。
 它不直接打印 raw `ToolResult`/`content`、key、认证 header、完整环境或 session，但会打印脱敏

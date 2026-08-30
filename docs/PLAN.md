@@ -24,7 +24,7 @@
 | M2 | Agent Loop 与统一工具边界 | fake LLM 能串行调用工具并正确拒绝 | S-03、S-05、S-06、S-12–S-15 |
 | M3 | 七个 coding 工具 | trusted local repository 的工具闭环 | S-04–S-06、S-09、S-12、S-16 |
 | M4 | 线性 JSONL session | 能安全保存/恢复 finalized messages | S-07、S-12、S-13 |
-| M5 | CLI / REPL | one-shot 与交互模式可用 | S-08、S-13、S-14 |
+| M5 | CLI / REPL | one-shot 与交互模式已验证，真实 provider 受限 smoke 通过 | S-08、S-13、S-14 |
 | M6 | V1 加固与验收 | 默认测试稳定，V1 场景全部通过 | S-01–S-16 |
 | M7 | 对照 Pi 与 VNext 设计 | 能解释取舍，形成后续决策 | S-01、S-11 |
 
@@ -83,12 +83,14 @@ pion/
 │   ├── session/
 │   │   ├── types.ts              # M4
 │   │   ├── validation.ts         # M4
-│   │   └── store.ts              # M4
+│   │   ├── store.ts              # M4
+│   │   └── catalog.ts            # M5：最近 session 的只读选择
 │   ├── application/
 │   │   ├── events.ts             # M4：application terminal events
 │   │   └── coordinator.ts        # M4：session/loop/terminal 编排
 │   └── cli/
 │       ├── args.ts               # M5
+│       ├── main.ts               # M5：runCli 与入口编排
 │       ├── repl.ts               # M5
 │       └── output.ts             # M5
 └── test/
@@ -566,6 +568,39 @@ S-07、S-12、S-13 的路径、格式、恢复、敏感信息、终态和 finali
 
 ## 8. M5：CLI / REPL 产品化
 
+### M5 实现与验证记录
+
+实现状态：正式入口 `src/index.ts` 使用 Node 原生 `process.loadEnvFile` 加载启动 cwd 下的
+`.env`，package `bin` 提供本地 `pion` 命令；CLI 核心 `runCli` 不读取环境变量或直接调用
+`process.exit`。已实现语法为 `pion [--no-session] [--continue | --session <id>] [prompt...]`
+和单独的 `pion --help`；`--` 结束选项解析，未知/重复/冲突参数返回 2。无 prompt 进入
+REPL，默认创建新 session；`--continue` 按合法普通 JSONL 的 mtime 最新选择，tie 按 id
+升序，缺失时返回 `session_error`/1；`--session <id>` 只接受安全 id，可恢复或新建；
+`--no-session` 完全跳过 Store。
+
+CLI 使用一个串行 `LineReader` 复用 REPL 和 confirmation；它仍接收 `assistant_delta`，但出于
+M5 的安全优先取舍不逐块写 stdout；同一 application run 内所有 finalized assistant content
+会缓存，在 `run_completed`、`run_failed`、`run_aborted` 或安全的 `finishRun()` 时拼接整 run，只
+做一次完整脱敏后才输出；aborted/failed 未 finalized 的 partial content 不输出，响应在 terminal
+时显示。内部 DeepSeek/Agent Loop 仍保持流式；跨多 turn 的 known secret 分片脱敏已有回归覆盖，
+未来若恢复实时 UI 需要跨 chunk 的 carry-aware redactor。stdout 输出 finalized run 模型文本/help，
+stderr 输出 prompt、确认、状态和诊断，并共享 known-secret redactor。idle Ctrl+C 返回 0；active
+one-shot Ctrl+C 等 Coordinator 收尾后返回 130；REPL active Ctrl+C abort 后回到 idle，停止期间
+第二次 Ctrl+C 不强杀。退出码为 0/1/2/130。
+
+2026-08-29 运行 `env -u DEEPSEEK_API_KEY npm run check`，typecheck 和 257 个测试全部通过，
+其中 M5 新增 33 个测试；默认不使用 key 或公网，本地 HTTP 测试只使用 loopback。2026-08-29
+已手动执行 `./src/index.ts --help`，exit 0 且显示安全提示；在真实 PTY 执行
+`./src/index.ts --no-session` 后于 idle `pion>` 按 Ctrl+C，exit 0，确认没有模型请求且没有创建
+session。2026-08-30 又以真实 Node 进程、真实 PTY、fake LLM 和 `--no-session` 完成 active
+模型等待与确认等待验收：两者均由 Ctrl+C 得到 `run_aborted`/exit 130；确认场景 executions 为
+0、requests 为 1，没有 denied 或后续 request。两项均不访问公网、仓库或 session。随后于
+2026-08-30 经用户单独批准运行 M5 受限 DeepSeek one-shot：工具定义为空、
+`--no-session`，只发送已披露的 system/user 文本；exit 0，模型返回
+`Pion M5 live smoke ok`，随后产生唯一 `completed` 终态。未发送仓库内容、未创建或修改
+session、未打印 key；该结果只验证真实 provider 的最小文本 CLI 路径。此前 M2 的受限 live
+smoke 事实保持不变，两个 smoke 使用独立授权和证据边界。
+
 ### 概念
 
 学习 `process.argv`、`readline`、stdin/stdout/stderr、信号处理、退出码和交互状态机。
@@ -580,9 +615,9 @@ application-level terminal event owner；active run 的 completed/failed/aborted
 
 ### 交付物
 
-- one-shot prompt；
+- one-shot prompt 与 `pion --help`；
 - REPL，空输入、连续 run 和退出；
-- `continue`、`session`、`no-session`、`help` 的参数/行为；
+- `--continue`、`--session <id>`、`--no-session`、`--` 的参数/行为；
 - stdout/stderr 输出策略和退出码映射；
 - active/idle Ctrl+C 状态处理；
 - 必要的最小帮助文本和安全提示。
@@ -594,27 +629,39 @@ argv 解析、`readline` 生命周期、异步事件、signal handler、stdin ba
 
 ### 自动验证
 
-- controlled stdin/stdout/stderr 的 one-shot、REPL、help 和 no-session 测试；
-- continue/session 恢复最近或指定 session；
-- active Ctrl+C 得到 `run_aborted`/130，idle Ctrl+C 正常退出；
+- `env -u DEEPSEEK_API_KEY npm run check`：typecheck 和 257 个测试全部通过，M5 新增 33 个；
+- controlled stdin/stdout/stderr 的 one-shot、REPL、help、`--` 和 no-session 测试；
+- `--continue` 按 mtime/id 规则恢复最近 session，`--session <id>` 恢复或新建指定 session；
+- active one-shot Ctrl+C 得到 `run_aborted`/130，REPL active Ctrl+C abort 后回到 idle，idle
+  Ctrl+C 正常退出；第二次 active Ctrl+C 不强杀；
 - 确认期 Ctrl+C 不产生 denied/tool_denied、不执行当前或后续工具、不再请求模型；当前及
   尚未开始的 calls 各生成 finalized aborted/isError ToolResult，此前结果按规则持久化，
   存储失败只得到 `run_failed(session_error)`；
 - 参数错误为 2，run/provider/session/internal 错误为 1，成功/help 为 0；
-- 确认提示和模型输出不会互相污染 JSONL 或 stderr 诊断。
+- 确认提示和模型输出不会互相污染 JSONL 或 stderr 诊断；默认测试不读取 `.env`；跨多 turn 的
+  known secret 分片脱敏回归通过。
 
 ### 手动验收
 
-- 通过 one-shot 完成一个只读问答；
-- 在 REPL 中连续完成两次任务并恢复 session；
-- 使用 `no-session` 验证项目内没有新增/修改 session；
-- 对写文件、命令、web 请求观察目标和默认拒绝；
-- 分别在模型等待和空闲提示符按 Ctrl+C。
+已完成：
+
+- 直接执行 `./src/index.ts --help` 显示安全提示；
+- 真实 PTY 的 idle `pion>` 按 Ctrl+C 正常 exit 0，且没有模型请求或 session；
+- 真实 Node 进程和真实 PTY 中，使用 fake LLM 验收 active 模型等待与确认等待的 Ctrl+C：两者
+  均得到 `run_aborted`/exit 130；确认场景没有执行工具、产生 denied 或发起后续模型请求；
+- 上述 active 场景使用 `--no-session`，确认没有公网、仓库读取或 session 写入。连续 REPL、
+  session 恢复和确认默认拒绝的行为由 controlled-stdio / integration 自动测试覆盖。
+
+- 经用户明确批准，将单独列出的 system/user 新 payload 发送给真实 DeepSeek，以工具定义为空的
+  `--no-session` one-shot 完成最小文本问答；exit 0，模型返回 `Pion M5 live smoke ok`，随后
+  产生唯一 `completed` 终态。没有发送仓库内容、创建或修改 session、打印 key。此前 M2 对
+  `package.json` 的授权没有被扩展，本次使用的是独立授权。
 
 ### 退出条件
 
-S-08、S-13、S-14 的模式、I/O、确认、终态和退出码契约由自动测试和手动操作覆盖；用户明确继续后进入
-M6。退出前暂停。
+S-08、S-13、S-14 的自动模式、I/O、确认、终态和退出码测试已经通过；idle 与 active
+模型等待/确认期的真实终端 TTY 已验收，真实 DeepSeek CLI 新 payload 的受限 one-shot 也已
+通过。M5 已闭合并同步学习回顾；等待用户明确继续，才进入 M6，退出前暂停。
 
 ## 9. M6：V1 加固、集成与端到端验收
 

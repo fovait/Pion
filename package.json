@@ -3,6 +3,9 @@
   "displayName": "Pion",
   "version": "0.1.0",
   "private": true,
+  "bin": {
+    "pion": "src/index.ts"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.19.0"

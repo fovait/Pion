@@ -7,7 +7,7 @@ Loop、会话和 CLI，学习 agent 开发以及 TypeScript / Node.js 工程实�
 Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，而是让每一个抽象都能在
 一份小而可运行的代码中被解释、测试和修改。
 
-项目品牌使用 `Pion`，而技术标识保留小写：npm package 名和未来 CLI 命令是 `pion`，
+项目品牌使用 `Pion`，而技术标识保留小写：npm package 名和 CLI 命令是 `pion`，
 项目内 session 目录是 `.pion/sessions/`，目标目录树根也记作 `pion/`。这样可以同时与
 远程仓库的品牌大小写保持一致，并遵循 npm 和命令行的命名约定。
 
@@ -21,12 +21,15 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库已完成 M4：M1–M3 的模型、Agent Loop 与七工具边界之上，项目内线性 JSONL
-Session Store 和最小 Application Coordinator 已经落地，并通过离线自动验证和不访问公网的
-本地手动验收：
+当前仓库已完成 M5 的实现：M1–M4 的模型、Agent Loop、七工具和项目内线性 JSONL session
+之上，正式 one-shot CLI、REPL、session 选择和 Ctrl+C 生命周期已经接入，并通过离线自动
+验证和不访问公网的本地测试验收。idle 场景以及 active 模型等待/确认期的真实终端 TTY 已完成
+手动验收；真实 DeepSeek M5 CLI 的受限 one-shot 也已完成。M5 已闭合，但 M6 的 V1 加固与
+端到端验收尚未开始，因此不能把 V1 宣称为已完成：
 
-- `src/index.ts` 只读取 `package.json`、展示基础 Node/TypeScript 行为，并判断
-  `DEEPSEEK_API_KEY` 是否存在；它仍是 M0 诊断入口，不是正式 CLI。
+- `src/index.ts` 是正式 CLI 入口：通过 Node 原生 `process.loadEnvFile` 加载启动 cwd 下的
+  `.env`（缺失文件允许继续），再把显式配置交给 `runCli`；package 声明了供本地
+  `npm link` 使用的 `bin` 映射。`runCli` 本身不读取环境变量，也不直接调用 `process.exit`，便于测试。
 - 已实现 provider-independent 的内部消息、`LLMPort`、`LLMEvent` 和只含 provider 元数据的
   `ToolSpec`，以及真实 DeepSeek Chat Completions adapter。
 - 已实现 SSE 分帧、文本与 tool-call delta、usage、`[DONE]`、HTTP/协议错误、timeout、
@@ -69,6 +72,21 @@ Session Store 和最小 Application Coordinator 已经落地，并通过离线�
   Loop outcome 都先追加本次 finalized messages，再发唯一 `run_completed`、`run_failed` 或
   `run_aborted`。load/append 失败只产生 `run_failed(session_error)`；append 失败保留不含消息
   正文的脱敏原 outcome 摘要。无 session 时完全跳过存储。
+- 已实现正式 CLI：语法为 `pion [--no-session] [--continue | --session <id>] [prompt...]`，
+  `pion --help` 单独显示帮助；有 prompt 时执行 one-shot，无 prompt 时进入 REPL。默认创建
+  新 session，`--session <id>` 只接受安全 id 并可恢复或新建，`--continue` 选择合法普通
+  JSONL 中 mtime 最新者（相同 mtime 按 id 升序），找不到时返回 `session_error`/退出码 1，
+  `--no-session` 完全跳过 Store。`--` 结束选项解析；未知选项和冲突参数返回 2。
+- CLI 使用一个串行 `LineReader` 复用 REPL 输入和工具确认；模型文本与帮助写入 stdout，
+  prompt、确认、状态和诊断写入 stderr，并在这些边界使用同一个已知 secret redactor。
+  idle Ctrl+C 返回 0；one-shot active Ctrl+C 等 Coordinator 完成 abort 后返回 130；REPL
+  active Ctrl+C abort 后回到 idle，停止中的第二次 Ctrl+C 不会强杀进程。退出码为 0/1/2/130。
+- CLI 仍接收内部的 `assistant_delta` 事件，但出于 M5 的安全优先取舍不逐块输出；同一
+  application run 内所有 finalized assistant content 会缓存，在 `run_completed`、`run_failed`、
+  `run_aborted` 或安全的 `finishRun()` 时拼接整 run、只做一次完整脱敏，再写入 stdout。未
+  finalized 的 aborted/failed partial content 不输出；响应在终态时显示，内部 DeepSeek/Agent Loop
+  仍保持流式。跨多 turn 的 known secret 分片脱敏已有回归覆盖；未来若恢复实时 UI，需要支持
+  跨 chunk 的 carry-aware redactor。
 - `npm run smoke:deepseek` 是 M1 的显式教学入口，能加载项目内 `.env` 做真实文本流；
   `--tool` 只观察模型提出的无副作用 tool call，不执行函数。
 - `npm run smoke:agent` 是 M2 的显式 live Agent Loop 入口：默认要求模型先读取
@@ -81,11 +99,22 @@ Session Store 和最小 Application Coordinator 已经落地，并通过离线�
   `npm run smoke:agent` exit 0，观察到 `[tool read_file success]`、模型回答 package name
   `pion` / version `0.1.0` 和 `run: completed`；未创建 session，未见 key。真实 DeepSeek
   continuation 成功。读取范围仍严格限制为 `package.json`，不能把该结果扩大解释为其他工具已验证。
-- 尚未实现正式 one-shot CLI 或交互式 REPL；`src/index.ts` 仍是 M0 诊断入口，因此当前是可
-  组合的 M4 runtime，不是面向最终用户的完整 CLI，不能把 V1 宣称为已完成。
-- M4 offline 检查记录为 `npm run check` 的 224 个测试全部通过；默认不加载 `.env`、不需要
-  API key、不访问公网。M4 用临时项目、真实 JSONL Store、Scripted LLM 和 fake 只读 Registry
-  完成工具调用、落盘、重建恢复与继续对话验收；没有运行真实 DeepSeek 或公网 M4 smoke。
+- M5 offline 检查记录为 `env -u DEEPSEEK_API_KEY npm run check` 的 typecheck 和 257 个测试
+  全部通过，其中 M5 新增 33 个测试；默认不需要 API key 或公网，本地 HTTP 测试只使用本地
+  loopback。M5 的 controlled stdio 测试覆盖参数、输出、session 选择、REPL、确认和中断边界，
+  active 模型等待/确认期的真实终端 TTY 已手动验收。
+- 2026-08-29 手动执行 `./src/index.ts --help`，exit 0 且显示安全提示；随后在真实 PTY 执行
+  `./src/index.ts --no-session`，于 idle `pion>` 按 Ctrl+C 后 exit 0，确认没有模型请求且没有
+  创建 session。
+- 2026-08-30 使用真实 Node 进程、真实 PTY、fake LLM 和 `--no-session` 完成两项 active Ctrl+C
+  验收：模型等待时观察到 1 次 request，Ctrl+C 后得到 `run_aborted`/exit 130；确认等待时得到
+  `tool_finished(aborted)`、`run_aborted`/exit 130，executions 为 0、requests 为 1，且无
+  `denied` 或后续 request。两项均无公网访问、仓库读取或 session 写入。
+- 2026-08-30 经用户明确批准运行 M5 受限 DeepSeek one-shot：只发送预先向用户披露的 system 文本
+  和 user 文本 `请只回复：Pion M5 live smoke ok`，使用 `--no-session` 且工具定义为空；exit 0，
+  模型返回 `Pion M5 live smoke ok`，随后产生唯一 `completed` 终态。未发送仓库内容、未创建或
+  修改 session、未打印 key。该结果只验证真实 provider 的最小文本 CLI 路径，不证明七工具、
+  session 恢复或 tool-call continuation。
   上面的 M2 live smoke 仍只证明受限的 `read_file(package.json)` continuation，不能扩大解释
   为七工具或 session 已由真实模型调用。
 
@@ -126,33 +155,47 @@ V1 面向可信的本地仓库，单进程、单用户、单 DeepSeek provider�
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，分阶段路线见
 [`docs/PLAN.md`](docs/PLAN.md)。
 
-## 快速开始（M4）
+## 快速开始（M5）
 
 需要 Node.js `>=22.19.0`。在项目根目录执行：
 
 ```bash
 npm install
 npm run check
-npm run start
+npm start -- --help
+npm start -- "请用一句简短中文介绍你自己"
 ```
 
-`npm run start` 仍只运行脚手架诊断。要显式验证真实 DeepSeek 流，请把
-`.env.example` 复制为项目内 `.env` 并填写 `DEEPSEEK_API_KEY`，然后运行：
+正式入口会从启动目录的 `.env` 加载 `DEEPSEEK_API_KEY`；`.env` 已被 Git 忽略。把
+`.env.example` 复制为项目内 `.env` 并填写 key 后，可以使用以下 M5 形式：
 
 ```bash
+npm start -- "请读取 package.json 并告诉我项目名称"
+npm start
+npm start -- --continue "继续上一个任务"
+npm start -- --session demo "检查当前任务状态"
+npm start -- --no-session "只回答，不创建或修改 session"
 npm run smoke:deepseek -- "请用一句简短中文确认连接成功"
 npm run smoke:deepseek -- --tool
 npm run smoke:agent
 ```
 
-`.env` 已被 Git 忽略；M1 smoke 只输出模型文本、usage、finish reason 和不执行的 tool-call
-结构，不打印 key、认证 header 或完整请求。第二条命令不会执行工具。M2 Agent smoke 会
-实际执行只读 `read_file`，但不会直接打印 raw `ToolResult`/`content`、key、认证 header、完整
-环境或 session；它会打印经过脱敏的模型回答，因此模型可能引用允许外发的 `package.json`
-内容。只有成功的 `read_file` `tool_finished` 且 run 为 `completed` 才通过，否则命令以非零退出。
-这些 live 命令仍是 M1/M2 的受限教学入口，不会调用 M3 新增的六个工具，也不会创建 M4
-session。七工具、Session Store 和 Coordinator 当前通过源码、测试与本地验收 harness 使用；
-正式 CLI/REPL 属于 M5。
+无 prompt 的 `npm start` 进入 REPL；空行不会启动 run。`--continue` 按合法普通 JSONL
+session 的 mtime 选择最近者，`--session <id>` 只接受安全 id，`--no-session` 完全跳过
+session 读写；`--help` 输出用法、选项和最小安全提示（只读工具自动执行，副作用/网络工具
+需要显式 y/N 确认，Pion 不是 OS 沙箱），`--` 可把后续内容作为 prompt。开发时推荐使用
+`npm start -- ...`；若希望直接使用 `pion`，先执行 `npm link`，也可以直接运行
+`./src/index.ts --help`。退出码为 0（成功/help）、1（run/provider/session/internal
+失败）、2（参数/配置错误）或 130（one-shot active Ctrl+C）。
+
+M1 smoke 只输出模型文本、usage、finish reason 和不执行的 tool-call 结构，不打印 key、认证
+header 或完整请求。M2 Agent smoke 会实际执行只读 `read_file`，但不会直接打印 raw
+`ToolResult`/`content`、key、认证 header、完整环境或 session；它会打印经过脱敏的模型回答，
+因此模型可能引用允许外发的 `package.json` 内容。只有成功的 `read_file` `tool_finished` 且
+run 为 `completed` 才通过，否则命令以非零退出。这两个 live 命令仍是 M1/M2 的受限教学入口，
+不会调用 M3 新增的六个工具，也不会创建 M4 session。M5 的受限 DeepSeek CLI one-shot 已于
+2026-08-30 单独获批并通过，且同样没有工具或 session；若需要直接体验 `pion` 命令，可另行在
+本地执行 `npm link`，这不是 M5 验收的必要条件。
 
 ## 学习方式
 

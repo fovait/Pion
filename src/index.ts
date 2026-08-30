@@ -1,28 +1,41 @@
-import { readFile } from "node:fs/promises";
+#!/usr/bin/env node
 
-// 类型别名：只存在于编译期，运行前会被 Node 剥掉。
-type PackageInfo = {
-  name: string;
-  displayName: string;
-  version: string;
-};
+import { resolve } from "node:path";
+import { runCli } from "./cli/main.ts";
 
-// import.meta.url 是当前模块的 file:// URL，用 new URL 相对定位到项目根目录的 package.json。
-const packageUrl = new URL("../package.json", import.meta.url);
+async function main(): Promise<void> {
+  try {
+    process.loadEnvFile(resolve(process.cwd(), ".env"));
+  } catch (error: unknown) {
+    if (!isMissingEnvFileError(error)) {
+      process.stderr.write("configuration error: unable to load .env\n");
+      process.exitCode = 2;
+      return;
+    }
+  }
 
-// fs/promises 的 readFile 返回 Promise，配合顶层 await 直接拿到文件内容。
-const raw = await readFile(packageUrl, "utf8");
-
-// JSON.parse 返回 any，用 `as` 断言成我们定义的类型，让后续有类型提示。
-const pkg = JSON.parse(raw) as PackageInfo;
-
-// 函数签名里标注参数和返回值类型，这是 TypeScript 最基础也最重要的能力。
-function greet(name: string): string {
-  return `Hello, ${name}!`;
+  const exitCode = await runCli(process.argv.slice(2), {
+    cwd: process.cwd(),
+    apiKey: process.env.DEEPSEEK_API_KEY,
+    model: process.env.DEEPSEEK_MODEL,
+    streams: {
+      stdin: process.stdin,
+      stdout: process.stdout,
+      stderr: process.stderr,
+    },
+    terminal: process.stdin.isTTY,
+  });
+  process.exitCode = exitCode;
 }
 
-console.log(greet("agent learner"));
-console.log(`project: ${pkg.displayName}@${pkg.version}`);
+function isMissingEnvFileError(error: unknown): boolean {
+  return typeof error === "object"
+    && error !== null
+    && "code" in error
+    && (error as { readonly code?: unknown }).code === "ENOENT";
+}
 
-// process.env 是 Node 读取环境变量的入口；这里只判断存在与否，不打印真实 key。
-console.log(`DEEPSEEK_API_KEY ${process.env.DEEPSEEK_API_KEY ? "is set" : "is NOT set"}`);
+void main().catch(() => {
+  process.stderr.write("internal error\n");
+  process.exitCode = 1;
+});

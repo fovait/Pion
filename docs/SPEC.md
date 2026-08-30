@@ -20,10 +20,11 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库已实现并验证 M4：provider-independent 的内部消息、`LLMPort`、`LLMEvent`、
-provider-facing `ToolSpec`、DeepSeek Chat Completions adapter、串行 Agent Loop、统一 Tool
-Registry、known-secret 脱敏、七个 coding 工具、线性 JSONL Session Store 和最小
-Application Coordinator。生产 `read_file` 默认有 256 KiB 的有限
+当前仓库已完成并闭合 M5，M6 的 V1 加固与端到端验收尚未开始：provider-independent 的
+内部消息、`LLMPort`、`LLMEvent`、provider-facing `ToolSpec`、DeepSeek Chat Completions
+adapter、串行 Agent Loop、统一 Tool Registry、known-secret 脱敏、七个 coding 工具、线性
+JSONL Session Store、最小 Application Coordinator 和正式 CLI/REPL 都已落地。生产
+`read_file` 默认有 256 KiB 的有限
 读取上限，并以 `O_NONBLOCK` 打开后在同一 handle 上 `fstat`，在读取前拒绝 FIFO 等非普通
 文件；adapter 支持真实 SSE 文本
 流、usage、tool-call delta 基础组装、`[DONE]`、timeout、abort、HTTP/协议错误和响应字节
@@ -34,19 +35,32 @@ DeepSeek continuation 在 adapter 边界把 finalized assistant tool calls 和 t
 为 provider wire message，并继续显式设置 `thinking.type=disabled`；streaming tool-call
 delta 的具体分片形状仍是 OpenAI-compatible 推断，不能当作 provider 永久承诺。
 
-M4 的 offline `npm run check` 验证记录为 224 个测试全部通过；默认检查不读取 `.env`、
-不需要 key 或公网，并用临时目录、本地 HTTP server、真实 JSONL 文件、Scripted LLM 和 fake
-Registry 验证文件、进程、网络、持久化、恢复和终态边界。M4 没有运行真实 DeepSeek 或公网
-smoke。此前 M2 的真实 provider smoke 已完成：2026-08-24 经用户明确外发授权
+M5 的 offline `env -u DEEPSEEK_API_KEY npm run check` 验证记录为 typecheck 和 257 个测试
+全部通过，其中 M5 新增 33 个测试；默认检查不需要 key 或公网，本地 HTTP 测试只使用
+loopback，并用临时目录、本地 HTTP server、真实 JSONL 文件、Scripted LLM、fake Registry 和
+controlled stdio 验证文件、进程、网络、持久化、恢复、CLI 和终态边界。2026-08-29 手动执行
+`./src/index.ts --help`，exit 0 且显示安全提示；在真实 PTY 执行 `./src/index.ts --no-session`
+后于 idle `pion>` 按 Ctrl+C，exit 0，确认没有模型请求且没有创建 session。上述 offline/default
+check 不使用 key 或公网；2026-08-30 另经用户授权执行了受限真实 DeepSeek one-shot。此前 M2
+的真实 provider smoke 已完成：2026-08-24 经用户明确外发授权
 运行 `npm run smoke:agent`，exit 0，观察到 `[tool read_file success]`、模型回答 package name
 为 `pion`、version 为 `0.1.0` 和 `run: completed`；未创建 session，未见 key，真实 DeepSeek
 continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.json"`，不能把结果扩大解释
 为其他工具已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`，M3 检查点为
 `4af4666`；M4 的 Session Store、Coordinator 和离线/本地验证已经完成。
 
-`src/index.ts` 仍是 M0 诊断入口。M3 的七工具通过统一 factory 暴露，M4 的 Store 与
-Coordinator 仍只由源码、测试和本地 harness 直接装配；正式 one-shot CLI 和 REPL 尚未实现，
-因此不能据此宣称 V1 已经可用。
+`src/index.ts` 是正式 CLI 入口：通过 Node 原生 `process.loadEnvFile` 加载启动 cwd 下的
+`.env`（缺失文件允许继续），再将显式配置交给 `runCli`；package `bin` 提供本地 `pion`
+命令。`runCli` 本身不读取环境变量，也不直接调用 `process.exit`，以便使用 controlled
+stdio 测试。M5 的自动测试已经覆盖正式 CLI 的参数、输出、session 选择、REPL、确认和中断
+边界；idle 真实终端 TTY 已手动验收。2026-08-30 又以真实 Node 进程、真实 PTY、fake LLM 和
+`--no-session` 验收 active 模型等待与确认等待：两者均由 Ctrl+C 得到 `run_aborted`/exit 130，
+确认场景没有执行工具、产生 denied 或发起后续模型请求，且两项都不访问公网、仓库或 session。
+同日经用户单独授权完成真实 DeepSeek M5 受限 one-shot：工具定义为空、`--no-session`，只发送
+已披露的 system/user 文本；exit 0，模型返回 `Pion M5 live smoke ok`，随后产生唯一
+`completed` 终态，未发送仓库内容、创建或修改 session、打印 key。该结果只验证最小文本
+provider 路径，不证明工具调用或 session 路径。M5 已闭合；M6 的 V1 加固与端到端验收尚未
+开始，因此仍不能宣称 V1 已经完成。
 
 ### 2.2 V1 目标
 
@@ -151,8 +165,14 @@ Agent Loop 只返回内部 `RunResult`（例如 completed、failed、aborted 及
 必须满足：
 
 1. 每一轮只发送当前上下文和 readonly `ToolSpec[]`；工具调用按模型给出的顺序串行处理。
-2. assistant 的文本、tool call 和 tool result 在一轮结束后才成为 finalized message；
-   流式 delta 仅用于 UI 和内存组装，不直接写 session。
+2. assistant 的文本、tool call 和 tool result 在一轮结束后才成为 finalized message；内部
+   流式 delta 仅用于当前 run 的事件和内存组装，不直接写 session。CLI 仍接收
+   `assistant_delta`，但因 `SecretRedactor` 是 opaque、无法识别跨 delta 分片的 known secret，
+   M5 不逐块写 stdout；同一 application run 内所有 finalized assistant content 会缓存，在
+   `run_completed`、`run_failed`、`run_aborted` 或安全的 `finishRun()` 时拼接整 run，只做一次完整
+   脱敏后才写 stdout。未 finalized 的 aborted/failed partial content 不输出，响应在 terminal
+   时显示。这是 M5 的安全优先 tradeoff；跨多 turn 的 known secret 分片脱敏已有回归覆盖，未来
+   实时 UI 必须先提供跨 chunk 的 carry-aware redactor。
 3. 没有 tool call 时完成 run；达到 `maxTurns` 时以明确错误结束，不无限循环。
 4. 未知工具名、参数不是合法 JSON、参数校验失败和工具执行失败，都转换为结构化的
    tool result 返回模型；这些情况不能让整个进程崩溃。
@@ -246,7 +266,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 ### 6.3 七个工具的 V1 行为
 
 以下 V1 工具契约已经在 M3 的具体实现、统一 Registry 装配和自动测试中落地。M4 已把这些
-消息/结果形状接入 session 恢复与终态持久化；正式 CLI 属于 M5。
+消息/结果形状已接入 session 恢复与终态持久化；正式 CLI/REPL 已由 M5 接入，仍需在 M6
+完成跨层 V1 加固与端到端验收。
 
 #### `read_file`
 
@@ -368,26 +389,44 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 
 ## 8. CLI / REPL 契约
 
-计划中的 CLI 必须支持以下模式；在相应里程碑实现前，不得把它们写成当前可用命令：
+M5 已实现以下 CLI 语法。正式入口从启动 cwd 的 `.env` 加载 `DEEPSEEK_API_KEY`，本地
+package `bin` 名称为 `pion`；`runCli` 只接收显式参数，不读取环境变量或直接结束宿主进程：
+
+```text
+pion [--no-session] [--continue | --session <id>] [prompt...]
+pion --help
+```
+
+选项可以与 prompt token 交错出现；`--` 结束选项解析，后续 token 全部属于 prompt。`--help`
+必须单独使用；未知选项、重复选项和 session 选项冲突均为参数错误，进程退出码为 2。
 
 | 模式 | 行为 |
 | --- | --- |
-| one-shot | 接收一次 prompt，运行一个 Agent Loop，完成后退出 |
-| REPL | 反复读取用户输入，空行不启动 run，可继续下一次任务 |
-| `continue` | 在当前项目选择/恢复最近的线性 session 后进入 REPL 或执行 prompt |
-| `session` | 显式指定 session 标识/文件进行恢复或查看（具体参数在 M5 固化） |
-| `no-session` | 本次运行不读取或写入 session |
-| `help` | 输出用法、模式和安全提示后退出 |
+| one-shot | 有一个或多个 prompt token 时合并为一次 prompt，运行一个 Agent Loop，完成后退出 |
+| REPL | 没有 prompt 时进入 REPL；反复读取用户输入，空行不启动 run，可继续下一次任务 |
+| 默认 session | 未指定 session 选项时创建一个新的安全 id；REPL 中的多次 run 复用它 |
+| `--continue` | 只在当前项目的 `.pion/sessions/` 中选择合法普通 JSONL 文件；按 mtime 最新选择，相同 mtime 按 id 升序。没有可继续的 session 时返回 `session_error` |
+| `--session <id>` | 只接受安全 session id；已有文件恢复线性历史，缺失文件作为空历史新建；不接受任意路径或文件查看模式 |
+| `--no-session` | 本次运行完全不读取或写入 Session Store，也不创建 session 目录 |
+| `--help` | 输出最小用法、模式和安全提示后退出 |
 
 交互行为：
 
 - active run 时按 Ctrl+C 发送 abort；等待工具、网络或模型响应都必须可取消。
-- idle REPL 时按 Ctrl+C 退出，不把它误报为 active run 的失败。
-- 工具确认在统一边界显示到交互界面，stdout/stderr 混用不得破坏模型文本或 JSONL。
-- stdout 用于用户可消费的结果和正常交互输出；stderr 用于诊断、错误、调试和安全提示。
-- 退出码约定：`0` 成功或 `help`，`1` 当前 run/provider/session/internal 失败，`2` 参数
-  或配置错误，`130` 用户在 active run/进程中断。单次工具失败或用户拒绝由 tool result
-  表示，不自动把仍可继续的 run 改成进程失败。
+- one-shot active Ctrl+C 会等待 Coordinator 完成 abort，再以 130 退出；REPL active Ctrl+C
+  会 abort 当前 run，完成收尾后回到 idle。idle REPL 的 Ctrl+C 正常退出（0），不把它误报
+  为 active run 失败；当前 run 停止期间收到的第二次 Ctrl+C 会被忽略，不强杀进程。
+- 工具确认在统一边界显示到交互界面；一个 LineReader 串行复用 REPL 输入和 confirmation，
+  不并发读取 stdin。CLI 虽接收 `assistant_delta` 事件，但 stdout 不逐块实时输出；同一 application
+  run 内所有 finalized assistant content 在 `run_completed`、`run_failed`、`run_aborted` 或安全
+  的 `finishRun()` 时拼接整 run，只经统一脱敏一次后输出。未 finalized 的 aborted/failed partial
+  content 不输出，响应在 terminal 时显示。help 同样写 stdout；stderr 输出 prompt、确认提示、
+  工具/运行状态及诊断，且这些输出与 JSONL session 相互隔离。这是 M5 的安全优先取舍；跨多
+  turn 的 known secret 分片脱敏已有回归覆盖，未来恢复实时 UI 时必须使用能跨 chunk 识别 secret
+  的 carry-aware redactor。
+- 退出码约定：`0` 成功、help 或 REPL 正常退出，`1` run/provider/session/internal 失败，`2`
+  参数或配置错误，`130` one-shot active 用户中断。session failure 覆盖原 Loop outcome 并
+  以 1 返回；单次工具失败或用户拒绝由 ToolResult 表示，不自动把仍可继续的 run 改成进程失败。
 
 ## 9. 安全、资源和威胁模型
 

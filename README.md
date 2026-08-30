@@ -21,11 +21,11 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
 
 ## 当前真实状态
 
-当前仓库已完成 M5 的实现：M1–M4 的模型、Agent Loop、七工具和项目内线性 JSONL session
-之上，正式 one-shot CLI、REPL、session 选择和 Ctrl+C 生命周期已经接入，并通过离线自动
-验证和不访问公网的本地测试验收。idle 场景以及 active 模型等待/确认期的真实终端 TTY 已完成
-手动验收；真实 DeepSeek M5 CLI 的受限 one-shot 也已完成。M5 已闭合，但 M6 的 V1 加固与
-端到端验收尚未开始，因此不能把 V1 宣称为已完成：
+当前仓库已完成 M5，M6 也已完成技术验证并于 2026-08-30 经用户验收闭合：M1–M5 的模型、
+Agent Loop、七工具、项目内线性 JSONL session 和正式 CLI/REPL 之上，M6 通过跨层 integration
+tests 与真实 TTY 场景检查了 V1 的关键行为。M6 没有修改 production `src/`，只新增/强化了
+三个 integration 测试文件；用户已明确将当前状态标记为 V1 MVP。M7 尚未开始，等待用户另行
+明确继续：
 
 - `src/index.ts` 是正式 CLI 入口：通过 Node 原生 `process.loadEnvFile` 加载启动 cwd 下的
   `.env`（缺失文件允许继续），再把显式配置交给 `runCli`；package 声明了供本地
@@ -117,9 +117,28 @@ Pion 的目标不是复刻完整 Pi，也不是一开始就做成通用平台，
   session 恢复或 tool-call continuation。
   上面的 M2 live smoke 仍只证明受限的 `read_file(package.json)` continuation，不能扩大解释
   为七工具或 session 已由真实模型调用。
+- M6 只新增/强化三个 integration 测试文件：`test/integration/v1-workflows.test.ts`、
+  `test/integration/web-fetch-http.test.ts` 和 `test/integration/session-coordinator.test.ts`；
+  没有 production `src/` 变更。`env -u DEEPSEEK_API_KEY npm run check` 在允许本地 loopback
+  的环境中通过 typecheck 和 `263/263` 测试，较 M5 的 `257/257` 新增 6 个测试。受限沙箱中的
+  15 个失败均为监听 `127.0.0.1` 的 `EPERM`，不是代码失败。
+- M6 integration evidence 证明 production CLI 会装配并向模型投影全部七个 `ToolSpec`；真实
+  CLI 跨层执行覆盖 `list_directory`、`read_file`、`edit_file`、`run_command`、`web_fetch`，
+  包括 edit 的 deny/approve、command 的 deny/approve/non-zero、web 的 deny/approve，以及
+  真实本地 HTTP 的 5 跳、6 跳、loop、
+  cross-origin 边界；还覆盖真实 JSONL 中三工具的 success/aborted/aborted 顺序和新建 Store/
+  Coordinator 恢复。`grep` 和 `write_file` 的执行行为继续由既有 focused tests 覆盖。
+- 2026-08-30 的真实 PTY 手动验收覆盖问答（`question` 实际调用 `list_directory` 和 `read_file`，
+  两个只读工具无需确认，exit 0）、edit deny/approve、command
+  success/non-zero、web `/start` 到 `/final`、session 恢复（14 条 finalized messages）以及
+  active model/confirmation Ctrl+C（exit 130、abort statuses）和 idle Ctrl+C（exit 0）；临时
+  资源已清理。M6 没有新的 DeepSeek 或公网调用，历史 M2/M5 授权不扩展。
+- M6 对 S-01–S-16 逐项 audit，没有未批准例外，也没有引入 VNext 能力；未知 secret 仍不作隔离
+  承诺，session 仍是本地敏感数据。
 
-因此，本文档中的 V1 是目标规格和验收标准，不是当前功能清单。每完成一个里程碑，都会
-先验证，再由用户明确继续下一阶段。
+因此，本文档中的 V1 是实现边界和验收标准；当前状态是已由用户验收的 V1 MVP，M6 已闭合，
+但这不表示生产就绪、OS sandbox 或真实 DeepSeek 全工具端到端验证已经完成。M7 尚未开始，
+等待用户另行明确继续。每完成一个里程碑，都会先验证，再由用户明确继续下一阶段。
 
 ## 已确定的 V1 方向
 

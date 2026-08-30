@@ -20,7 +20,9 @@ Pion 是一个学习型项目：用 TypeScript + Node.js 从零实现一个个�
 
 ### 2.1 当前真实状态
 
-当前仓库已完成并闭合 M5，M6 的 V1 加固与端到端验收尚未开始：provider-independent 的
+当前仓库已完成 M5，M6 也已完成技术验证并于 2026-08-30 经用户验收闭合：M6 没有 production
+`src/` 变更，只新增/强化了三个 integration 测试文件；用户已明确将当前状态标记为 V1 MVP。
+M7 尚未开始，等待用户另行明确继续。provider-independent 的
 内部消息、`LLMPort`、`LLMEvent`、provider-facing `ToolSpec`、DeepSeek Chat Completions
 adapter、串行 Agent Loop、统一 Tool Registry、known-secret 脱敏、七个 coding 工具、线性
 JSONL Session Store、最小 Application Coordinator 和正式 CLI/REPL 都已落地。生产
@@ -49,6 +51,23 @@ continuation 成功。该 smoke 的 wrapper 仍只允许精确 `path: "package.j
 为其他工具已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`，M3 检查点为
 `4af4666`；M4 的 Session Store、Coordinator 和离线/本地验证已经完成。
 
+M6 的 `env -u DEEPSEEK_API_KEY npm run check` 在允许本地 loopback 的环境中通过 typecheck 和
+`263/263` 测试，较 M5 的 `257/257` 新增 6 个测试；受限沙箱中观察到的 15 个失败均是监听
+`127.0.0.1` 的 `EPERM`，不是代码失败。三个 integration 文件证明 production CLI 装配并向
+模型投影全部七个 `ToolSpec`；真实 CLI 跨层执行覆盖 `list_directory`、`read_file`、
+`edit_file`、`run_command`、`web_fetch`，包括 edit deny/approve、command
+deny/approve/non-zero、web deny/approve 及真实本地 HTTP 的 5 跳、6 跳、loop、cross-origin
+边界，并以真实 JSONL 验证三工具
+success/aborted/aborted 顺序和新 Store/Coordinator 恢复。M6 没有新的 DeepSeek 或公网调用，
+历史 M2/M5 授权不扩展；`grep` 和 `write_file` 的执行行为继续由既有 focused tests 覆盖。
+
+2026-08-30 的真实 PTY 手动验收覆盖 question（实际调用 `list_directory` 和 `read_file` 两个只读工具，
+无需确认，exit 0）、edit deny/approve、command
+success/non-zero、web `/start` 到 `/final`、session 恢复（14 条 finalized messages），以及
+active model/confirmation Ctrl+C（exit 130、abort statuses）和 idle Ctrl+C（exit 0）；临时
+资源已清理。S-01–S-16 已逐项 audit，没有未批准例外，也没有引入 VNext 能力。未知 secret
+仍不作隔离承诺，session 仍是本地敏感数据。
+
 `src/index.ts` 是正式 CLI 入口：通过 Node 原生 `process.loadEnvFile` 加载启动 cwd 下的
 `.env`（缺失文件允许继续），再将显式配置交给 `runCli`；package `bin` 提供本地 `pion`
 命令。`runCli` 本身不读取环境变量，也不直接调用 `process.exit`，以便使用 controlled
@@ -59,8 +78,9 @@ stdio 测试。M5 的自动测试已经覆盖正式 CLI 的参数、输出、ses
 同日经用户单独授权完成真实 DeepSeek M5 受限 one-shot：工具定义为空、`--no-session`，只发送
 已披露的 system/user 文本；exit 0，模型返回 `Pion M5 live smoke ok`，随后产生唯一
 `completed` 终态，未发送仓库内容、创建或修改 session、打印 key。该结果只验证最小文本
-provider 路径，不证明工具调用或 session 路径。M5 已闭合；M6 的 V1 加固与端到端验收尚未
-开始，因此仍不能宣称 V1 已经完成。
+provider 路径，不证明工具调用或 session 路径。M5 已闭合；M6 技术验证和用户验收已完成，
+M6 已闭合，当前状态为 V1 MVP。M7 尚未开始，等待用户另行明确继续；这不表示生产就绪、OS
+sandbox 或真实 DeepSeek 全工具端到端验证已经完成。
 
 ### 2.2 V1 目标
 
@@ -266,8 +286,8 @@ assistant tool-call message 及一一对应结果后发唯一 `run_aborted`，�
 ### 6.3 七个工具的 V1 行为
 
 以下 V1 工具契约已经在 M3 的具体实现、统一 Registry 装配和自动测试中落地。M4 已把这些
-消息/结果形状已接入 session 恢复与终态持久化；正式 CLI/REPL 已由 M5 接入，仍需在 M6
-完成跨层 V1 加固与端到端验收。
+消息/结果形状接入 session 恢复与终态持久化；正式 CLI/REPL 已由 M5 接入，M6 又以跨层
+integration tests 和手动 TTY 场景完成技术验证并通过用户验收，当前状态为已闭合的 V1 MVP。
 
 #### `read_file`
 
@@ -539,6 +559,29 @@ V1 端到端验收至少包括：
    不执行当前/后续工具、不再请求模型，并为尚未开始的 tool calls 生成 finalized aborted
    ToolResult；Coordinator 持久化 assistant tool-call message 及结果后只发 run_aborted，
    存储失败则只发 run_failed；idle REPL 的 Ctrl+C 正常退出。
+
+### 6.4 M6 技术验证记录
+
+M6 没有 production `src/` 变更，只新增/强化了三个 integration 测试文件：
+`test/integration/v1-workflows.test.ts`、`test/integration/web-fetch-http.test.ts` 和
+`test/integration/session-coordinator.test.ts`。`env -u DEEPSEEK_API_KEY npm run check` 在
+允许本地 loopback 的环境中通过 typecheck 和 `263/263` 测试，较 M5 的 `257/257` 新增 6 个；
+受限沙箱中的 15 个失败均为监听 `127.0.0.1` 的 `EPERM`，不是代码失败。
+
+跨层验证证明 production CLI 装配并向模型投影全部七个 `ToolSpec`；真实 CLI 跨层执行覆盖
+`list_directory`、`read_file`、`edit_file`、`run_command`、`web_fetch`，包括 edit
+deny/approve、command deny/approve/non-zero、web deny/approve 及真实本地 HTTP 的 5 跳、6 跳、
+loop、cross-origin 边界；`grep` 和 `write_file` 的执行行为继续由既有 focused tests 覆盖。真实 JSONL 验证三
+工具 success/aborted/aborted 顺序和新建 Store/Coordinator 恢复。2026-08-30 的真实 PTY 手动
+验收覆盖 question（实际调用 `list_directory` 和 `read_file` 两个只读工具，无需确认，exit 0）、edit
+deny/approve、command success/non-zero、web `/start` 到
+`/final`、session 恢复（14 条 finalized messages）、active model/confirmation Ctrl+C（exit 130、
+abort statuses）和 idle Ctrl+C（exit 0）；临时资源已清理。
+
+M6 没有新的 DeepSeek 或公网调用，历史 M2/M5 授权不扩展。S-01–S-16 已逐项 audit，没有未
+批准例外，也没有引入 VNext。已知 secret 的脱敏规则和 unknown secret/session 的敏感数据边界
+保持不变。2026-08-30 用户已完成验收并明确把当前状态标记为 V1 MVP，M6 已闭合；M7 尚未开始，
+等待用户另行明确继续。这不表示生产就绪、OS sandbox 或真实 DeepSeek 全工具端到端验证已经完成。
 
 ## 12. 要求追踪矩阵
 

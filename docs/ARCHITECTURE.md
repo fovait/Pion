@@ -21,9 +21,11 @@ Pion 要同时满足两个目标：
 以及 agent、provider、coding-agent 和 UI 之间的职责分离。Pion 只借鉴设计问题和
 机制，不复刻实现，也不兼容 Pi 的公共 API。
 
-当前实现已完成并闭合 M5，M6 的 V1 加固与端到端验收尚未开始：内部消息与 `RunResult`、
-非终态 `RunEvent`、串行 Agent Loop、统一 Tool Registry、known-secret 脱敏、七个 coding 工具、
-线性 JSONL Session Store、最小 Application Coordinator 和正式 CLI/REPL 都已落地。共享
+当前实现已完成 M5，M6 也已完成技术验证并于 2026-08-30 经用户验收闭合：M6 没有 production
+`src/` 变更，只新增/强化了三个 integration 测试文件；用户已明确将当前状态标记为 V1 MVP。
+M7 尚未开始，等待用户另行明确继续。内部消息与 `RunResult`、非终态 `RunEvent`、串行 Agent Loop、统一 Tool Registry、known-secret
+脱敏、七个 coding 工具、线性 JSONL Session Store、最小 Application Coordinator 和正式 CLI/REPL
+都已落地。共享
 helper 统一处理路径策略、abort/deadline、确定性遍历、原子写入和 bounded JSON；M5 offline
 `env -u DEEPSEEK_API_KEY npm run check` 的验证记录为
 typecheck 和 257 个测试全部通过，其中 M5 新增 33 个测试，并通过临时目录、本地 HTTP server、
@@ -44,6 +46,19 @@ M5 CLI 已由真实模型验证。M2 已形成独立 Git 检查点 `363f025`，M
 已披露的 system/user 文本；exit 0，模型返回 `Pion M5 live smoke ok`，随后产生唯一
 `completed` 终态。未发送仓库内容、未创建或修改 session、未打印 key。该结果只验证真实
 provider 的最小文本 CLI 路径，不证明工具调用或 session 路径。
+
+M6 的全量检查 `env -u DEEPSEEK_API_KEY npm run check` 在允许本地 loopback 的环境中通过
+typecheck 和 `263/263` 测试，较 M5 的 `257/257` 新增 6 个测试；受限沙箱的 15 个失败均为
+监听 `127.0.0.1` 的 `EPERM`，不是代码失败。跨层证据证明 production CLI 装配并向模型投影
+全部七个 `ToolSpec`；真实 CLI 跨层执行覆盖 `list_directory`、`read_file`、`edit_file`、
+`run_command`、`web_fetch`，包括 edit deny/approve、command deny/approve/non-zero、web
+deny/approve 以及真实本地 HTTP 的 5 跳、6 跳、loop、cross-origin 边界；`grep` 和 `write_file`
+的执行行为继续由既有 focused tests 覆盖。真实 JSONL 验证三工具 success/aborted/aborted 顺序和新建
+Store/Coordinator 恢复。2026-08-30 的真实 PTY 手动验收覆盖 question（实际调用 `list_directory` 和
+`read_file` 两个只读工具，无需确认，exit 0）、edit deny/approve、command success/non-zero、web `/start` 到 `/final`、14 条 finalized messages 的
+session 恢复、active model/confirmation Ctrl+C（exit 130、abort statuses）和 idle Ctrl+C（exit 0），
+临时资源已清理。S-01–S-16 逐项 audit 无未批准例外、无 VNext；M6 没有新的 DeepSeek 或公网调用，
+历史 M2/M5 授权不扩展。未知 secret 仍不作隔离承诺，session 仍是本地敏感数据。
 
 ## 2. 系统总览
 
@@ -551,6 +566,20 @@ fake LLM 和 `--no-session`，因此不访问公网、仓库或 session。2026-0
 经明确外发授权实际验证成功（exit 0）：观察到 `[tool read_file success]`、模型回答
 package name/version 为 `pion`/`0.1.0` 和 `run: completed`；未创建 session，未见 key，真实
 DeepSeek continuation 成功。读取范围仍只限 `package.json`，不能据此宣称其他工具已验证。
+
+M6 在上述分层之上只新增/强化三个 integration 测试文件：`v1-workflows.test.ts` 观察
+production CLI → Coordinator → Loop → Registry 的跨层因果，验证七个 `ToolSpec` 的完整投影，
+并实际执行 `list_directory`、`read_file`、`edit_file`、`run_command`、`web_fetch`；
+`web-fetch-http.test.ts` 观察本地 HTTP server 的重定向/循环/跨源边界，
+`session-coordinator.test.ts` 观察真实 JSONL Store 与新建 Store/Coordinator 的恢复及
+三工具 success/aborted/aborted 持久化顺序；没有 production `src/` 变更。全量
+`env -u DEEPSEEK_API_KEY npm run check` 在允许 loopback 的环境中通过 typecheck 和
+`263/263` 测试（较 M5 的 `257/257` 新增 6 个）；受限沙箱的 15 个失败均为监听
+`127.0.0.1` 的 `EPERM`。真实 PTY 的六组场景与 S-01–S-16 audit 作为跨层证据补充，
+且临时资源已清理。M6 没有新的 DeepSeek 或公网调用，历史 M2/M5 授权不扩展；未知
+secret 仍不作隔离承诺，session 仍是本地敏感数据。2026-08-30 用户已完成验收并明确将当前
+状态标记为 V1 MVP，M6 已闭合；M7 尚未开始，等待用户另行明确继续。这不表示生产就绪、OS
+sandbox 或真实 DeepSeek 全工具端到端验证已经完成。
 
 ## 9. 演进边界
 

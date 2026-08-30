@@ -46,11 +46,14 @@ async function close(server: Server): Promise<void> {
 
 test("real Node fetch follows same-origin redirects with manual redirect policy", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "pion-m3-web-http-"));
-  let requests = 0;
+  const requestedPaths: string[] = [];
   const server = createServer((request, response) => {
-    requests += 1;
-    if (request.url === "/start") {
-      response.writeHead(302, { location: "/final" });
+    const path = request.url ?? "/";
+    requestedPaths.push(path);
+    const stepMatch = path.match(/^\/step(\d+)$/u);
+    const step = Number(stepMatch?.[1]);
+    if (step < 5) {
+      response.writeHead(302, { location: `/step${step + 1}` });
       response.end();
       return;
     }
@@ -68,22 +71,106 @@ test("real Node fetch follows same-origin redirects with manual redirect policy"
       assert.equal(invalid.status, "error");
       assert.equal(invalid.code, "invalid_arguments");
     }
-    assert.equal(requests, 0);
+    assert.equal(requestedPaths.length, 0);
 
-    const result = await registry.execute(call(`${baseUrl}/start`, "local"));
+    const result = await registry.execute(call(`${baseUrl}/step0`, "local"));
     assert.equal(result.status, "success");
     assert.deepEqual(JSON.parse(result.content), {
       kind: "response",
-      requestedUrl: `${baseUrl}/start`,
-      finalUrl: `${baseUrl}/final`,
+      requestedUrl: `${baseUrl}/step0`,
+      finalUrl: `${baseUrl}/step5`,
       status: 200,
       contentType: "text/plain",
       bytes: Buffer.byteLength("local final body", "utf8"),
       body: "local final body",
       bodyTruncated: false,
-      redirectsFollowed: 1,
+      redirectsFollowed: 5,
     });
-    assert.equal(requests, 2);
+    assert.equal(requestedPaths.length, 6);
+    assert.deepEqual(requestedPaths, [
+      "/step0",
+      "/step1",
+      "/step2",
+      "/step3",
+      "/step4",
+      "/step5",
+    ]);
+  } finally {
+    await close(server);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("real Node fetch rejects the sixth same-origin redirect without fetching its target", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pion-m3-web-http-too-many-"));
+  const requestedPaths: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    requestedPaths.push(path);
+    const stepMatch = path.match(/^\/step(\d+)$/u);
+    const step = Number(stepMatch?.[1]);
+    response.writeHead(302, { location: `/step${step + 1}` });
+    response.end();
+  });
+  try {
+    const baseUrl = await listen(server);
+    const registry = new ToolRegistry([createWebFetchTool()], { cwd, confirmation: () => "y" });
+    const result = await registry.execute(call(`${baseUrl}/step0`, "too-many"));
+    assert.equal(result.status, "error");
+    assert.equal(result.code, "too_many_redirects");
+    const output = JSON.parse(result.content) as {
+      readonly details?: {
+        readonly requestedUrl?: string;
+        readonly targetUrl?: string;
+        readonly redirectsFollowed?: number;
+      };
+    };
+    assert.equal(output.details?.requestedUrl, `${baseUrl}/step0`);
+    assert.equal(output.details?.targetUrl, `${baseUrl}/step6`);
+    assert.equal(output.details?.redirectsFollowed, 5);
+    assert.deepEqual(requestedPaths, [
+      "/step0",
+      "/step1",
+      "/step2",
+      "/step3",
+      "/step4",
+      "/step5",
+    ]);
+    assert.equal(requestedPaths.length, 6);
+  } finally {
+    await close(server);
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("real Node fetch detects a finite same-origin redirect loop", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "pion-m3-web-http-loop-"));
+  const requestedPaths: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    requestedPaths.push(path);
+    const location = path === "/start" ? "/middle" : "/start";
+    response.writeHead(302, { location });
+    response.end();
+  });
+  try {
+    const baseUrl = await listen(server);
+    const registry = new ToolRegistry([createWebFetchTool()], { cwd, confirmation: () => "y" });
+    const result = await registry.execute(call(`${baseUrl}/start`, "loop"));
+    assert.equal(result.status, "error");
+    assert.equal(result.code, "redirect_loop");
+    const output = JSON.parse(result.content) as {
+      readonly details?: {
+        readonly fromUrl?: string;
+        readonly targetUrl?: string;
+        readonly redirectsFollowed?: number;
+      };
+    };
+    assert.equal(output.details?.fromUrl, `${baseUrl}/middle`);
+    assert.equal(output.details?.targetUrl, `${baseUrl}/start`);
+    assert.equal(output.details?.redirectsFollowed, 1);
+    assert.deepEqual(requestedPaths, ["/start", "/middle"]);
+    assert.equal(requestedPaths.length, 2);
   } finally {
     await close(server);
     await rm(cwd, { recursive: true, force: true });

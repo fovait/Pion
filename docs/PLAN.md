@@ -25,7 +25,7 @@
 | M3 | 七个 coding 工具 | trusted local repository 的工具闭环 | S-04–S-06、S-09、S-12、S-16 |
 | M4 | 线性 JSONL session | 能安全保存/恢复 finalized messages | S-07、S-12、S-13 |
 | M5 | CLI / REPL | one-shot 与交互模式已验证，真实 provider 受限 smoke 通过 | S-08、S-13、S-14 |
-| M6 | V1 加固与验收 | 默认测试稳定，V1 场景全部通过 | S-01–S-16 |
+| M6 | V1 加固与验收 | M6 已闭合；V1 MVP 已由用户验收 | S-01–S-16 |
 | M7 | 对照 Pi 与 VNext 设计 | 能解释取舍，形成后续决策 | S-01、S-11 |
 
 依赖关系：
@@ -661,7 +661,8 @@ argv 解析、`readline` 生命周期、异步事件、signal handler、stdin ba
 
 S-08、S-13、S-14 的自动模式、I/O、确认、终态和退出码测试已经通过；idle 与 active
 模型等待/确认期的真实终端 TTY 已验收，真实 DeepSeek CLI 新 payload 的受限 one-shot 也已
-通过。M5 已闭合并同步学习回顾；等待用户明确继续，才进入 M6，退出前暂停。
+通过。M5 已闭合并同步学习回顾；随后 M6 已完成技术验证并经用户验收闭合，M7 尚未开始，
+等待用户另行明确继续，退出前暂停。
 
 ## 9. M6：V1 加固、集成与端到端验收
 
@@ -695,24 +696,44 @@ abort 流；为每个边界补上事件、错误类别、资源限制、secret �
 
 ### 自动验证
 
-- `npm run check`；
-- 默认 `node:test` 全部通过，不需要 key、公网或手动输入；
-- 覆盖 M2–M5 的 loop、七工具、确认、session、CLI、abort、timeout、limits、重定向和
-  workspace deny patterns；
-- 敏感字段测试：已知 provider secret 被过滤/脱敏且不进入日志；文档/测试明确未知 secret
-  不保证隔离，session 作为本地敏感数据；
-- live smoke 单独执行、明确标记，不影响默认结果；
-- 与 SPEC 追踪矩阵逐项核对并记录结果。
+- `env -u DEEPSEEK_API_KEY npm run check` 在允许本地 loopback 的环境中通过 typecheck 和
+  `263/263` 测试，较 M5 的 `257/257` 新增 6 个测试；默认不使用 API key 或公网。
+- M6 只新增/强化三个 integration 测试文件：`test/integration/v1-workflows.test.ts`、
+  `test/integration/web-fetch-http.test.ts` 和 `test/integration/session-coordinator.test.ts`；
+  没有 production `src/` 变更。
+- production CLI 装配并向模型投影全部七个 `ToolSpec`；真实 CLI 跨层执行覆盖
+  `list_directory`、`read_file`、`edit_file`、`run_command`、`web_fetch`，包括 question、edit
+  deny/approve、command deny/approve/non-zero、web deny/approve。`grep` 和 `write_file` 的执行
+  行为继续由既有 focused tests 覆盖；本地 HTTP 覆盖真实 5 跳、6 跳、loop 和 cross-origin
+  边界；真实 JSONL 覆盖三工具 success/aborted/aborted 顺序以及新建 Store/Coordinator 恢复。
+- 受限沙箱中观察到的 15 个失败均为监听 `127.0.0.1` 的 `EPERM`，不是代码失败；允许
+  loopback 后全量检查通过。已知 provider secret 的脱敏和 unknown secret/session 敏感数据边界
+  保持原契约。
+- M6 没有新的 DeepSeek 或公网调用；历史 M2/M5 live smoke 授权不扩展。S-01–S-16 已逐项
+  audit，没有未批准例外，也没有引入 VNext。
 
 ### 手动验收
 
-按 SPEC 的六个 V1 场景完整走一遍：问答、改代码批准/拒绝、命令、web（含重定向）、session
-恢复、active/idle Ctrl+C（含确认期 abort）。记录实际输出、退出码、session 文件和未解决限制。
+2026-08-30 在真实 Node 进程和真实 PTY 中按 SPEC 验收六组场景：question（实际调用
+`list_directory` 和 `read_file` 两个只读工具，无需确认，exit 0）、edit
+deny/approve、command success/non-zero、web `/start` 到 `/final`、session 恢复（14 条
+finalized messages），以及 active model/confirmation Ctrl+C（exit 130、abort statuses）和
+idle Ctrl+C（exit 0）。临时目录、本地 HTTP server、子进程和其他临时资源均已清理。
+
+### M6 实施与验证记录
+
+本阶段的变更边界是 integration-level 加固与证据收集：没有 production `src/` 变更，只有上述
+三个 integration 测试文件新增/强化。测试验证了 CLI → Coordinator → Loop → Registry → 工具
+以及 Store/Coordinator 恢复的跨层因果，包含确认拒绝无副作用、批准后执行、非零命令结果、
+web 重定向安全边界、三工具 session 因果顺序和 active confirmation abort 的协议闭合。
+
+2026-08-30 用户已完成验收并明确把当前状态标记为 V1 MVP，M6 已闭合。M7 尚未开始，等待用户
+另行明确继续；这不表示生产就绪、OS sandbox 或真实 DeepSeek 全工具端到端验证已经完成。
 
 ### 退出条件
 
-S-01–S-16 的必需验收全部通过或有明确的用户批准例外；没有把 VNext 功能偷偷纳入；
-文档与代码一致；用户明确把当前状态标记为 V1 MVP 并继续进行 M7 review。退出前暂停。
+S-01–S-16 的技术验证、audit 和用户验收已完成，没有未批准例外或 VNext 变更；文档与代码
+一致，M6 已闭合，V1 MVP 已由用户明确确认。M7 尚未开始，等待用户另行明确继续；退出前暂停。
 
 ## 10. M7：对照 Pi 与 VNext 决策
 
